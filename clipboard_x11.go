@@ -4,14 +4,13 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-//go:build (linux || freebsd || openbsd || netbsd) && !android
+//go:build linux && !android
 
-package clipboard
+package clipx
 
-// Pure-Go X11 CLIPBOARD selection backend, shared by Linux and the BSDs. It
-// speaks the X11 wire protocol (encoded/decoded by internal/x11wire) directly
-// over the display socket, so it needs no Cgo, no libX11 headers at build time,
-// and no libX11.so at runtime.
+// Pure-Go X11 CLIPBOARD selection backend. It speaks the X11 wire protocol
+// (encoded/decoded by golang.design/x/x11) directly over the display socket, so
+// it needs no Cgo, no libX11 headers at build time, and no libX11.so at runtime.
 
 import (
 	"bufio"
@@ -20,7 +19,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -92,10 +90,8 @@ func (x *x11conn) reply(seq uint16) (x11wire.Packet, error) {
 func x11Dial(d x11wire.Display) (net.Conn, error) {
 	if d.Net == "unix" {
 		c, err := net.Dial("unix", d.Addr)
-		if err == nil || runtime.GOOS != "linux" {
-			// The abstract-socket fallback below is Linux-only; the BSDs have
-			// no abstract unix namespace, so there is nothing more to try.
-			return c, err
+		if err == nil {
+			return c, nil
 		}
 		return net.Dial("unix", "@/tmp/.X11-unix/X"+strconv.Itoa(d.Num))
 	}
@@ -446,7 +442,7 @@ func x11TargetsOf(ctx context.Context, selName string) ([]string, error) {
 }
 
 // x11EnumerateFormats maps the advertised TARGETS to Format tokens, registering
-// custom MIME types on demand. Shared by the Linux and BSD backends.
+// custom MIME types on demand.
 func x11EnumerateFormats(ctx context.Context, sel selection) []Format {
 	names, err := x11Targets(ctx, sel)
 	if err != nil {
@@ -487,9 +483,6 @@ func x11FormatForTarget(name string) (Format, bool) {
 	return 0, false
 }
 
-// x11Write takes ownership of the CLIPBOARD selection and serves its content to
-// requestors until ownership is lost (another writer overwrites it). The
-// returned channel is closed on that loss, matching the documented contract.
 // x11TargetFor returns the selection target atom name a format is served under.
 // On X11 a MIME type is used directly as the target atom, so only the built-ins
 // need translating.
@@ -509,8 +502,7 @@ func x11TargetFor(t Format) (string, bool) {
 }
 
 // x11WritePayloads resolves items to their selection targets and takes
-// ownership serving all of them. It is the X11 half of writeAll, shared by the
-// Linux and BSD backends.
+// ownership serving all of them. It is the X11 half of writeAll.
 func x11WritePayloads(sel selection, items []Item, loops int) (<-chan struct{}, error) {
 	payloads := make([]x11Payload, 0, len(items))
 	// Two different tokens can resolve to the same target — FmtImage and
@@ -544,15 +536,14 @@ type x11Payload struct {
 	buf    []byte
 }
 
-func x11Write(sel selection, target string, buf []byte) (<-chan struct{}, error) {
-	return x11WriteAll(sel, []x11Payload{{target: target, buf: buf}}, 0)
-}
-
 // x11WriteAll takes ownership of the CLIPBOARD selection once and serves every
 // payload from it, advertising them all through TARGETS (#151). X11 selection
 // ownership is inherently multi-target — a requestor names the target it wants —
 // so publishing several representations is one owner with a longer list, not
 // several owners racing for the selection.
+//
+// It serves requestors until ownership is lost (another writer overwrites it).
+// The returned channel is closed on that loss, matching the documented contract.
 func x11WriteAll(sel selection, payloads []x11Payload, loops int) (<-chan struct{}, error) {
 	x, err := x11Connect()
 	if err != nil {
@@ -668,8 +659,8 @@ func (x *x11conn) answerSelectionRequest(req x11wire.SelectionRequestEvent, targ
 		Property:  req.Property,
 	}
 	served := false
-	switch {
-	case req.Target == targets:
+	switch req.Target {
+	case targets:
 		// Advertise the supported targets so correct clients re-request the
 		// data in a format we serve (#60). They are listed in the order the
 		// caller gave them, which is the order to prefer them in.
@@ -695,6 +686,10 @@ func (x *x11conn) answerSelectionRequest(req x11wire.SelectionRequestEvent, targ
 	x.send(x11wire.SendSelectionNotify(notify))
 	return served
 }
+
+// x11SensitiveTarget marks content as sensitive on X11 and Wayland. Its value
+// is "secret"; nothing sets it for anything else.
+const x11SensitiveTarget = "x-kde-passwordManagerHint"
 
 // x11Sensitive reports whether the selection advertises the target that marks
 // content as sensitive (see Sensitive). Asking for the targets is not a paste,

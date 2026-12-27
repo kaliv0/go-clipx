@@ -5,7 +5,7 @@ Fixtures used by the package tests.
 ## sample.* (custom-format fixtures)
 
 Real-world files round-tripped through custom clipboard formats
-(`clipboard.Register(mime)`) to verify raw, byte-exact passthrough with
+(`clipx.Register(mime)`) to verify raw, byte-exact passthrough with
 realistic content across common MIME types.
 
 | File | MIME | Provenance |
@@ -18,15 +18,8 @@ realistic content across common MIME types.
 The generated files contain only placeholder content authored for this
 repository, so they carry no third-party license.
 
-## image24bit.bmp
+## clipboard.png
 
-A minimal 8×8 **24-bit** (BI_RGB) BMP with a known pixel pattern
-(`R=x*32, G=y*32, B=128`), generated locally with a small stdlib-only program.
-Used by the Windows test to put a 24-bit DIB on the clipboard (as `CF_DIB`) and
-verify `Read(FmtImage)` decodes it.
-
-## *.png
-
-`clipboard.png` and the per-platform screenshots are PNG fixtures for the image
-read/write tests; `clipboard.png`'s bytes are also reused as a real binary
-payload for the custom-format round-trip (under `application/octet-stream`).
+The PNG fixture for the image read/write tests. Its bytes are also reused as a
+real binary payload for the custom-format round-trip (under
+`application/octet-stream`).

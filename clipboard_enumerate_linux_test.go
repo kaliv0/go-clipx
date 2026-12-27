@@ -6,7 +6,7 @@
 
 //go:build linux && !android
 
-package clipboard_test
+package clipx_test
 
 import (
 	"os"

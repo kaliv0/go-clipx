@@ -4,7 +4,7 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-package clipboard_test
+package clipx_test
 
 import (
 	"context"
@@ -12,24 +12,19 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 
-	"golang.design/x/clipboard"
+	"github.com/kaliv0/go-clipx"
 )
 
-// filesReady skips when this platform or build cannot exercise a file-list
-// round-trip.
+// filesReady skips when this platform cannot exercise a file-list round-trip.
 func filesReady(t *testing.T) {
 	t.Helper()
 
 	skipWithoutClipboard(t)
 	if os.Getenv("WAYLAND_DISPLAY") != "" {
 		t.Skip("Wayland file lists are covered by the cross-process interop test")
-	}
-	if err := clipboard.Init(); err != nil {
-		t.Skipf("clipboard unavailable: %v", err)
 	}
 }
 
@@ -38,14 +33,6 @@ func filesReady(t *testing.T) {
 func testPaths(t *testing.T) []string {
 	t.Helper()
 	dir := t.TempDir()
-	if runtime.GOOS == "windows" {
-		// t.TempDir may hand back a short (8.3) path; either way it is absolute
-		// and drive-qualified, which is what the CF_HDROP round trip needs.
-		var err error
-		if dir, err = filepath.Abs(dir); err != nil {
-			t.Fatalf("abs: %v", err)
-		}
-	}
 	return []string{
 		filepath.Join(dir, "a file.txt"),
 		filepath.Join(dir, "ünïcode.txt"),
@@ -55,16 +42,16 @@ func testPaths(t *testing.T) []string {
 
 // TestWriteReadFiles is the point of #152: a file list copied by this package
 // comes back as the same paths, through each platform's own native
-// representation (CF_HDROP, NSFilenamesPboardType, text/uri-list).
+// representation (NSFilenamesPboardType, text/uri-list).
 func TestWriteReadFiles(t *testing.T) {
 	filesReady(t)
 
 	want := testPaths(t)
-	if ch, _ := clipboard.WriteFiles(context.TODO(), want); ch == nil {
+	if ch, _ := clipx.WriteFiles(context.TODO(), want); ch == nil {
 		t.Fatal("WriteFiles reported failure")
 	}
 
-	if got, _ := clipboard.ReadFiles(context.TODO()); !reflect.DeepEqual(got, want) {
+	if got, _ := clipx.ReadFiles(context.TODO()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ReadFiles() = %q, want %q", got, want)
 	}
 }
@@ -75,14 +62,14 @@ func TestWriteReadFiles(t *testing.T) {
 func TestFilesFormatIsEnumerated(t *testing.T) {
 	filesReady(t)
 
-	clipboard.WriteFiles(context.TODO(), testPaths(t))
+	clipx.WriteFiles(context.TODO(), testPaths(t))
 
-	formats, err := clipboard.Formats(context.TODO())
+	formats, err := clipx.Formats(context.TODO())
 	if err != nil {
 		t.Fatalf("Formats: %v", err)
 	}
 	for _, f := range formats {
-		if f == clipboard.FmtFiles {
+		if f == clipx.FmtFiles {
 			if got := f.MIME(); got != "text/uri-list" {
 				t.Fatalf("FmtFiles.MIME() = %q, want %q", got, "text/uri-list")
 			}
@@ -99,9 +86,9 @@ func TestReadFilesRawBytes(t *testing.T) {
 	filesReady(t)
 
 	paths := testPaths(t)
-	clipboard.WriteFiles(context.TODO(), paths)
+	clipx.WriteFiles(context.TODO(), paths)
 
-	buf, _ := clipboard.Read(context.TODO(), clipboard.FmtFiles)
+	buf, _ := clipx.Read(context.TODO(), clipx.FmtFiles)
 	if buf == nil {
 		t.Fatal("Read(FmtFiles) returned nil after WriteFiles")
 	}
@@ -125,18 +112,18 @@ func TestWriteAllWithFiles(t *testing.T) {
 
 	// WriteFiles is Write(FmtFiles, ...) over a uri-list body; take that body
 	// back out so the same list can go through WriteAll beside another format.
-	clipboard.WriteFiles(context.TODO(), paths)
-	uris, _ := clipboard.Read(context.TODO(), clipboard.FmtFiles)
+	clipx.WriteFiles(context.TODO(), paths)
+	uris, _ := clipx.Read(context.TODO(), clipx.FmtFiles)
 
-	clipboard.WriteAll(context.TODO(),
-		clipboard.Item{Format: clipboard.FmtFiles, Bytes: uris},
-		clipboard.Item{Format: clipboard.FmtText, Bytes: label},
+	clipx.WriteAll(context.TODO(),
+		clipx.Item{Format: clipx.FmtFiles, Bytes: uris},
+		clipx.Item{Format: clipx.FmtText, Bytes: label},
 	)
 
-	if got, _ := clipboard.ReadFiles(context.TODO()); !reflect.DeepEqual(got, paths) {
+	if got, _ := clipx.ReadFiles(context.TODO()); !reflect.DeepEqual(got, paths) {
 		t.Fatalf("ReadFiles() = %q, want %q", got, paths)
 	}
-	if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText); string(got) != string(label) {
+	if got, _ := clipx.Read(context.TODO(), clipx.FmtText); string(got) != string(label) {
 		t.Fatalf("Read(FmtText) = %q, want %q", got, label)
 	}
 }
@@ -155,11 +142,7 @@ func containsFileURI(uriList, path string) bool {
 		if err != nil {
 			continue
 		}
-		p := u.Path
-		if runtime.GOOS == "windows" {
-			p = strings.ReplaceAll(strings.TrimPrefix(p, "/"), "/", `\`)
-		}
-		if p == path {
+		if u.Path == path {
 			return true
 		}
 	}

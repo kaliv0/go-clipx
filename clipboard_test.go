@@ -4,7 +4,7 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-package clipboard_test
+package clipx_test
 
 import (
 	"bytes"
@@ -18,65 +18,26 @@ import (
 	"testing"
 	"time"
 
-	"golang.design/x/clipboard"
+	"github.com/kaliv0/go-clipx"
 )
 
-func init() {
-	clipboard.Debug = true
-}
-
-// degradesWithoutCgo reports whether the clipboard falls back to the no-op
-// CGO_ENABLED=0 stubs on the current platform. Platforms with a cgo-free
-// backend (Windows, macOS, Linux, and the BSDs) keep working without cgo; only
-// the remaining cgo-only platforms (e.g. Android) degrade.
-func degradesWithoutCgo() bool {
-	switch runtime.GOOS {
-	case "windows", "darwin", "linux", "freebsd", "openbsd", "netbsd":
-		return false
-	}
-	return true
-}
-
-// skipWithoutClipboard skips a test when this build has no working clipboard to
-// exercise. Init is the authority on that: it fails in a CGO-disabled desktop
-// build, on mobile, and under js/wasm outside a browser.
-//
-// The tests used to ask whether CGO_ENABLED was literally "0", which answered a
-// different question and answered it wrong off the desktop — under js/wasm the
-// variable is simply unset, so the guard let the whole suite run against a
-// clipboard that does not exist, where it failed and in one case hung.
+// skipWithoutClipboard skips a test when there is no working clipboard to
+// exercise. Init is the authority on that.
 func skipWithoutClipboard(t *testing.T) {
 	t.Helper()
-	if err := clipboard.Init(); err != nil {
+	if err := clipx.Init(); err != nil {
 		t.Skipf("clipboard unavailable: %v", err)
 	}
 }
 
 func TestClipboardInit(t *testing.T) {
-	t.Run("no-cgo", func(t *testing.T) {
-		if val, ok := os.LookupEnv("CGO_ENABLED"); !ok || val != "0" {
-			t.Skip("CGO_ENABLED is set to 1")
-		}
-		if !degradesWithoutCgo() {
-			t.Skip("this platform has a cgo-free backend; nothing to check")
-		}
+	if runtime.GOOS != "linux" {
+		t.Skip("Only Linux may return error at the moment.")
+	}
 
-		if err := clipboard.Init(); !errors.Is(err, clipboard.ErrCgoDisabled) {
-			t.Fatalf("expect ErrCgoDisabled, got: %v", err)
-		}
-	})
-	t.Run("with-cgo", func(t *testing.T) {
-		if val, ok := os.LookupEnv("CGO_ENABLED"); ok && val == "0" {
-			t.Skip("CGO_ENABLED is set to 0")
-		}
-		if runtime.GOOS != "linux" {
-			t.Skip("Only Linux may return error at the moment.")
-		}
-
-		if err := clipboard.Init(); err != nil && !errors.Is(err, clipboard.ErrUnavailable) {
-			t.Fatalf("expect ErrUnavailable, but got: %v", err)
-		}
-	})
+	if err := clipx.Init(); err != nil && !errors.Is(err, clipx.ErrUnavailable) {
+		t.Fatalf("expect ErrUnavailable, but got: %v", err)
+	}
 }
 
 func TestClipboard(t *testing.T) {
@@ -87,14 +48,14 @@ func TestClipboard(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to read gold file: %v", err)
 		}
-		clipboard.Write(context.TODO(), clipboard.FmtImage, data)
+		clipx.Write(context.TODO(), clipx.FmtImage, data)
 
-		b, _ := clipboard.Read(context.TODO(), clipboard.FmtText)
+		b, _ := clipx.Read(context.TODO(), clipx.FmtText)
 		if b != nil {
 			t.Fatalf("read clipboard that stores image data as text should fail, but got len: %d", len(b))
 		}
 
-		b, _ = clipboard.Read(context.TODO(), clipboard.FmtImage)
+		b, _ = clipx.Read(context.TODO(), clipx.FmtImage)
 		if b == nil {
 			t.Fatalf("read clipboard that stores image data as image should success, but got: nil")
 		}
@@ -143,13 +104,13 @@ func TestClipboard(t *testing.T) {
 
 	t.Run("text", func(t *testing.T) {
 		data := []byte("golang.design/x/clipboard")
-		clipboard.Write(context.TODO(), clipboard.FmtText, data)
+		clipx.Write(context.TODO(), clipx.FmtText, data)
 
-		b, _ := clipboard.Read(context.TODO(), clipboard.FmtImage)
+		b, _ := clipx.Read(context.TODO(), clipx.FmtImage)
 		if b != nil {
 			t.Fatalf("read clipboard that stores text data as image should fail, but got len: %d", len(b))
 		}
-		b, _ = clipboard.Read(context.TODO(), clipboard.FmtText)
+		b, _ = clipx.Read(context.TODO(), clipx.FmtText)
 		if b == nil {
 			t.Fatal("read clipboard taht stores text data as text should success, but got: nil")
 		}
@@ -167,10 +128,10 @@ func TestClipboardMultipleWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to read gold file: %v", err)
 	}
-	chg, _ := clipboard.Write(context.TODO(), clipboard.FmtImage, data)
+	chg, _ := clipx.Write(context.TODO(), clipx.FmtImage, data)
 
 	data = []byte("golang.design/x/clipboard")
-	clipboard.Write(context.TODO(), clipboard.FmtText, data)
+	clipx.Write(context.TODO(), clipx.FmtText, data)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*2)
 	defer cancel()
@@ -188,12 +149,12 @@ func TestClipboardMultipleWrites(t *testing.T) {
 		t.Fatalf("changed channel should be closed after receiving the notification")
 	}
 
-	b, _ := clipboard.Read(context.TODO(), clipboard.FmtImage)
+	b, _ := clipx.Read(context.TODO(), clipx.FmtImage)
 	if b != nil {
 		t.Fatalf("read clipboard that should store text data as image should fail, but got: %d", len(b))
 	}
 
-	b, _ = clipboard.Read(context.TODO(), clipboard.FmtText)
+	b, _ = clipx.Read(context.TODO(), clipx.FmtText)
 	if b == nil {
 		t.Fatalf("read clipboard that should store text data as text should success, got: nil")
 	}
@@ -213,13 +174,13 @@ func TestClipboardConcurrentRead(t *testing.T) {
 		defer func() {
 			done <- true
 		}()
-		clipboard.Read(context.TODO(), clipboard.FmtText)
+		clipx.Read(context.TODO(), clipx.FmtText)
 	}()
 	go func() {
 		defer func() {
 			done <- true
 		}()
-		clipboard.Read(context.TODO(), clipboard.FmtImage)
+		clipx.Read(context.TODO(), clipx.FmtImage)
 	}()
 	<-done
 	<-done
@@ -228,14 +189,14 @@ func TestClipboardConcurrentRead(t *testing.T) {
 func TestClipboardWriteEmpty(t *testing.T) {
 	skipWithoutClipboard(t)
 
-	chg1, _ := clipboard.Write(context.TODO(), clipboard.FmtText, nil)
-	if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText); got != nil {
+	chg1, _ := clipx.Write(context.TODO(), clipx.FmtText, nil)
+	if got, _ := clipx.Read(context.TODO(), clipx.FmtText); got != nil {
 		t.Fatalf("write nil to clipboard should read nil, got: %v", string(got))
 	}
-	clipboard.Write(context.TODO(), clipboard.FmtText, []byte(""))
+	clipx.Write(context.TODO(), clipx.FmtText, []byte(""))
 	<-chg1
 
-	if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText); string(got) != "" {
+	if got, _ := clipx.Read(context.TODO(), clipx.FmtText); string(got) != "" {
 		t.Fatalf("write empty string to clipboard should read empty string, got: `%v`", string(got))
 	}
 }
@@ -247,10 +208,10 @@ func TestClipboardWatch(t *testing.T) {
 	defer cancel()
 
 	// clear clipboard
-	clipboard.Write(context.TODO(), clipboard.FmtText, []byte(""))
-	lastRead, _ := clipboard.Read(context.TODO(), clipboard.FmtText)
+	clipx.Write(context.TODO(), clipx.FmtText, []byte(""))
+	lastRead, _ := clipx.Read(context.TODO(), clipx.FmtText)
 
-	changed := clipboard.Watch(ctx, clipboard.FmtText)
+	changed := clipx.Watch(ctx, clipx.FmtText)
 
 	want := []byte("golang.design/x/clipboard")
 	// The writer must be finished before this test returns. Cancelling the
@@ -267,7 +228,7 @@ func TestClipboardWatch(t *testing.T) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				clipboard.Write(context.TODO(), clipboard.FmtText, want)
+				clipx.Write(context.TODO(), clipx.FmtText, want)
 			}
 		}
 	}(ctx)
@@ -294,8 +255,8 @@ loop:
 			if !bytes.Equal(data.Bytes, want) {
 				t.Fatalf("received data from watch mismatch, want: %v, got %v", string(want), string(data.Bytes))
 			}
-			if data.Format != clipboard.FmtText {
-				t.Fatalf("received data from watch has wrong format, want: %v, got %v", clipboard.FmtText, data.Format)
+			if data.Format != clipx.FmtText {
+				t.Fatalf("received data from watch has wrong format, want: %v, got %v", clipx.FmtText, data.Format)
 			}
 			lastRead = data.Bytes
 		}
@@ -333,13 +294,13 @@ func TestClipboardWatchMultiFormat(t *testing.T) {
 	// the Linux watcher emits only when the bytes differ from what it read at
 	// startup, so a leftover identical string would suppress the text event.
 	wantText := []byte("golang.design/x/clipboard#89-watch-multiformat")
-	clipboard.Write(context.TODO(), clipboard.FmtText, []byte(""))
+	clipx.Write(context.TODO(), clipx.FmtText, []byte(""))
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*20)
 	defer cancel()
 
 	// Watch all supported formats through a single call.
-	changed := clipboard.Watch(ctx)
+	changed := clipx.Watch(ctx)
 
 	// The clipboard holds only the most recently written format and the
 	// platform watchers poll once per second, so alternate the two formats
@@ -359,9 +320,9 @@ func TestClipboardWatchMultiFormat(t *testing.T) {
 				return
 			case <-tk.C:
 				if writeImage {
-					clipboard.Write(context.TODO(), clipboard.FmtImage, img)
+					clipx.Write(context.TODO(), clipx.FmtImage, img)
 				} else {
-					clipboard.Write(context.TODO(), clipboard.FmtText, wantText)
+					clipx.Write(context.TODO(), clipx.FmtText, wantText)
 				}
 				writeImage = !writeImage
 			}
@@ -373,7 +334,7 @@ func TestClipboardWatchMultiFormat(t *testing.T) {
 	}()
 
 	var sawText, sawImage bool
-	for !(sawText && sawImage) {
+	for !sawText || !sawImage {
 		select {
 		case <-ctx.Done():
 			t.Fatalf("did not observe both formats from a single Watch: text=%v image=%v", sawText, sawImage)
@@ -382,20 +343,20 @@ func TestClipboardWatchMultiFormat(t *testing.T) {
 				t.Fatalf("watch channel closed before observing both formats: text=%v image=%v", sawText, sawImage)
 			}
 			switch data.Format {
-			case clipboard.FmtText:
+			case clipx.FmtText:
 				if !bytes.Equal(data.Bytes, wantText) {
 					t.Fatalf("text event payload mismatch, want %q got %q", wantText, data.Bytes)
 				}
 				sawText = true
-			case clipboard.FmtImage:
+			case clipx.FmtImage:
 				// Image bytes round-trip through platform conversions
-				// (DIB/TIFF), so assert the payload is a decodable PNG
+				// (TIFF), so assert the payload is a decodable PNG
 				// rather than byte-identical to the source.
 				if _, err := png.Decode(bytes.NewReader(data.Bytes)); err != nil {
 					t.Fatalf("image event payload is not a valid PNG: %v", err)
 				}
 				sawImage = true
-			case clipboard.FmtFiles:
+			case clipx.FmtFiles:
 				// Watch with no format argument observes every built-in, and
 				// FmtFiles joined that set with #152. This test writes no file
 				// list, but a leftover one from another test is not a failure
@@ -414,47 +375,8 @@ func BenchmarkClipboard(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			clipboard.Write(context.TODO(), clipboard.FmtText, data)
-			_, _ = clipboard.Read(context.TODO(), clipboard.FmtText)
-		}
-	})
-}
-
-func TestClipboardNoCgo(t *testing.T) {
-	if val, ok := os.LookupEnv("CGO_ENABLED"); !ok || val != "0" {
-		t.Skip("CGO_ENABLED is set to 1")
-	}
-	if !degradesWithoutCgo() {
-		t.Skip("this platform has a cgo-free backend and is always tested")
-	}
-
-	// When CGO is disabled, the clipboard cannot function but the public
-	// API must degrade gracefully instead of panicking: Read/Write return
-	// nil and Watch returns a closed channel. See issue #93.
-	t.Run("Read", func(t *testing.T) {
-		if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText); got != nil {
-			t.Fatalf("expect nil when CGO_ENABLED=0, got: %v", got)
-		}
-	})
-
-	t.Run("Write", func(t *testing.T) {
-		if got, _ := clipboard.Write(context.TODO(), clipboard.FmtText, []byte("dummy")); got != nil {
-			t.Fatalf("expect nil when CGO_ENABLED=0, got non-nil channel")
-		}
-	})
-
-	t.Run("Watch", func(t *testing.T) {
-		changed := clipboard.Watch(context.TODO(), clipboard.FmtText)
-		if changed == nil {
-			t.Fatalf("expect a non-nil channel when CGO_ENABLED=0")
-		}
-		select {
-		case _, ok := <-changed:
-			if ok {
-				t.Fatalf("expect a closed channel when CGO_ENABLED=0")
-			}
-		case <-time.After(time.Second):
-			t.Fatalf("expect a closed channel when CGO_ENABLED=0, but it blocked")
+			clipx.Write(context.TODO(), clipx.FmtText, data)
+			_, _ = clipx.Read(context.TODO(), clipx.FmtText)
 		}
 	})
 }

@@ -6,7 +6,7 @@
 
 //go:build darwin && !ios
 
-package clipboard_test
+package clipx_test
 
 import "testing"
 

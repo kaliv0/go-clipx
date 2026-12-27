@@ -5,29 +5,28 @@
 // Written by Changkun Ou <changkun.de>
 
 /*
-Package clipboard copies and pastes from Go, the same way on macOS, Windows,
-Linux, the BSDs, iOS, Android and the browser.
+Package clipx copies and pastes from Go, the same way on Linux and macOS.
 
 Call Init once, before anything else. It fails if there is no clipboard to talk
 to, such as on a Linux server with no display:
 
-	if err := clipboard.Init(); err != nil {
+	if err := clipx.Init(); err != nil {
 		log.Fatal(err)
 	}
 
 # Copy and paste
 
-	clipboard.Write(ctx, clipboard.FmtText, []byte("hello")) // copy
-	b, err := clipboard.Read(ctx, clipboard.FmtText)        // paste
+	clipx.Write(ctx, clipx.FmtText, []byte("hello")) // copy
+	b, err := clipx.Read(ctx, clipx.FmtText)        // paste
 
 There are three built-in formats: FmtText is UTF-8 text, FmtImage is a PNG
 image, and FmtFiles is a list of file paths. When a call fails, the error says
 why:
 
 	switch {
-	case errors.Is(err, clipboard.ErrNoData):      // nothing on the clipboard in this format
-	case errors.Is(err, clipboard.ErrUnavailable): // no clipboard to reach
-	case errors.Is(err, clipboard.ErrUnsupported): // this platform cannot do that
+	case errors.Is(err, clipx.ErrNoData):      // nothing on the clipboard in this format
+	case errors.Is(err, clipx.ErrUnavailable): // no clipboard to reach
+	case errors.Is(err, clipx.ErrUnsupported): // this platform cannot do that
 	}
 
 # Images
@@ -37,7 +36,7 @@ converts other encodings to PNG once their decoder is imported:
 
 	import _ "image/jpeg"
 
-	clipboard.Write(ctx, clipboard.FmtImage, jpegBytes) // stored as PNG
+	clipx.Write(ctx, clipx.FmtImage, jpegBytes) // stored as PNG
 
 To keep the bytes unchanged — a JPEG that stays a JPEG — use a custom format
 instead.
@@ -47,9 +46,9 @@ instead.
 Register turns any MIME type into a Format. Its bytes go on the clipboard
 exactly as given, with no conversion:
 
-	html := clipboard.Register("text/html")
-	clipboard.Write(ctx, html, []byte("<b>hi</b>"))
-	b, err := clipboard.Read(ctx, html)
+	html := clipx.Register("text/html")
+	clipx.Write(ctx, html, []byte("<b>hi</b>"))
+	b, err := clipx.Read(ctx, html)
 
 ReadAs reads and decodes in one step. Formats lists what is on the clipboard,
 and Format.MIME names each entry.
@@ -60,25 +59,25 @@ WriteAll puts several representations on the clipboard at once, most preferred
 first, and the app you paste into takes the best one it understands. Calling
 Write twice does not do this: each write replaces the whole clipboard.
 
-	clipboard.WriteAll(ctx,
-		clipboard.Item{Format: html, Bytes: []byte("<b>hi</b>")},
-		clipboard.Item{Format: clipboard.FmtText, Bytes: []byte("hi")},
+	clipx.WriteAll(ctx,
+		clipx.Item{Format: html, Bytes: []byte("<b>hi</b>")},
+		clipx.Item{Format: clipx.FmtText, Bytes: []byte("hi")},
 	)
 
 # Files
 
 WriteFiles and ReadFiles copy and paste files the way a file manager does, so
-they work with Finder, Explorer, Nautilus and Dolphin:
+they work with Finder, Nautilus and Dolphin:
 
-	clipboard.WriteFiles(ctx, []string{"/home/me/report.pdf"})
-	paths, err := clipboard.ReadFiles(ctx)
+	clipx.WriteFiles(ctx, []string{"/home/me/report.pdf"})
+	paths, err := clipx.ReadFiles(ctx)
 
 # Watching for changes
 
 Write returns a channel that fires once, when something else replaces what you
 wrote. Watch reports every change until ctx is canceled:
 
-	for data := range clipboard.Watch(ctx, clipboard.FmtText) {
+	for data := range clipx.Watch(ctx, clipx.FmtText) {
 		fmt.Println(string(data.Bytes))
 	}
 
@@ -88,7 +87,7 @@ Password managers mark what they copy as sensitive. Sensitive reports that
 mark, and so does Data.Sensitive on every value from Watch; a tool that keeps
 or syncs the clipboard should skip such content.
 
-# Linux and the BSDs
+# Linux
 
 X11 and Wayland have a second clipboard, the primary selection: whatever was
 last selected with the mouse, pasted with the middle button. Pass FromPrimary
@@ -98,27 +97,14 @@ number of times. Both work only on X11 and Wayland.
 Init chooses the backend by itself: Wayland when WAYLAND_DISPLAY is set and the
 compositor offers a data-control protocol (ext-data-control-v1 or
 wlr-data-control-unstable-v1), X11 otherwise — which, under an older Wayland
-compositor, means XWayland. Neither needs Cgo, libX11 or libwayland. Wayland is
-tested on Linux and FreeBSD.
+compositor, means XWayland. Neither needs Cgo, libX11 or libwayland.
 
 On X11 and Wayland the program that writes serves the data to every app that
 pastes, so the data is gone once the program exits, unless a clipboard manager
 kept a copy. Keep the program running for as long as the data should be
 pasteable.
-
-# Other platforms
-
-On Windows, a program running as a service gets a clipboard of its own, which
-the logged-in user never sees. Do the clipboard work in a process inside the
-user's session instead.
-
-In the browser only text works, the page must be served over https, and a read
-is allowed only after a user action such as a click. Call Read and Write from a
-goroutine that the event handler starts, not in the handler itself.
-
-On iOS and Android only text works.
 */
-package clipboard // import "golang.design/x/clipboard"
+package clipx
 
 import (
 	"bytes"
@@ -136,13 +122,11 @@ import (
 // a distinction the byte-only API used to flatten into a nil result.
 var (
 	// ErrUnavailable means the clipboard itself could not be reached: no X
-	// server, a display connection that failed, or another application holding
-	// the clipboard open past the retry window.
-	ErrUnavailable = errors.New("clipboard: unavailable")
-	// ErrUnsupported means this platform cannot do what was asked: an image on
-	// mobile, a custom format in a CGO-disabled build, the primary selection on
-	// Windows.
-	ErrUnsupported = errors.New("clipboard: unsupported")
+	// server, or a display connection that failed.
+	ErrUnavailable = errors.New("clipx: unavailable")
+	// ErrUnsupported means this platform cannot do what was asked, for
+	// example the primary selection on macOS.
+	ErrUnsupported = errors.New("clipx: unsupported")
 )
 
 var (
@@ -150,13 +134,12 @@ var (
 	debug          = false
 	errUnavailable = ErrUnavailable
 	errUnsupported = ErrUnsupported
-	errNoCgo       = fmt.Errorf("%w: cannot use when CGO_ENABLED=0", ErrUnavailable)
 )
 
 // Option configures a clipboard operation. Format and Item are Options too, so
 // one argument list says both what an operation acts on and how:
 //
-//	clipboard.Watch(ctx, clipboard.FmtText, clipboard.FromPrimary())
+//	clipx.Watch(ctx, clipx.FmtText, clipx.FromPrimary())
 type Option interface {
 	apply(*config)
 }
@@ -198,15 +181,16 @@ func (o optionFunc) apply(c *config) { o(c) }
 // primary selection holds whatever was last selected with the mouse and is
 // pasted with the middle button, and copying does not disturb it.
 //
-//	sel, err := clipboard.Read(ctx, clipboard.FmtText, clipboard.FromPrimary())
+//	sel, err := clipx.Read(ctx, clipx.FmtText, clipx.FromPrimary())
 //
 // On Wayland the compositor must offer ext-data-control-v1, or version 2 or
 // later of wlr-data-control; current compositors do.
 //
-// The primary selection exists only on X11 and Wayland. Elsewhere — Windows,
-// macOS, iOS, Android, the browser — Read and Write return ErrUnsupported and
-// Watch delivers nothing. A write is deliberately not redirected to the
-// ordinary clipboard: that would destroy whatever the user had copied.
+// The primary selection exists only on X11 and Wayland. On macOS, and on a
+// Wayland compositor without support for it, Read and Write return
+// ErrUnsupported and Watch delivers nothing. A write is deliberately not
+// redirected to the ordinary clipboard: that would destroy whatever the user
+// had copied.
 func FromPrimary() Option { return optionFunc(func(c *config) { c.sel = selPrimary }) }
 
 // withSelection carries an already-resolved selection into a public call. The
@@ -220,18 +204,17 @@ func withSelection(sel selection) Option { return optionFunc(func(c *config) { c
 // application before it is dropped from the clipboard. It is how you put a
 // secret on the clipboard and have it disappear once it has been pasted:
 //
-//	clipboard.Write(ctx, clipboard.FmtText, password, clipboard.Loops(1))
+//	clipx.Write(ctx, clipx.FmtText, password, clipx.Loops(1))
 //
 // Read this part first: Loops works on X11 and Wayland only, and is silently
-// ignored on Windows, macOS, iOS, Android and in CGO-disabled builds. It is
-// therefore not a way to clear a secret from a Windows or macOS clipboard —
-// there the data stays until something else replaces it.
+// ignored on macOS. It is therefore not a way to clear a secret from a macOS
+// clipboard — there the data stays until something else replaces it.
 //
 // The difference is in the platforms, not in this package. On X11 and Wayland a
 // writer owns the selection and personally answers every paste request, so it
-// can count them and give up ownership. On Windows and macOS a write copies the
-// bytes into an OS-owned store and returns; no request ever comes back to this
-// process, so there is nothing to count and nothing to withdraw.
+// can count them and give up ownership. On macOS a write copies the bytes into
+// an OS-owned store and returns; no request ever comes back to this process, so
+// there is nothing to count and nothing to withdraw.
 //
 // A serve is one delivery of the data to a requestor, not one paste: an
 // application that asks for several formats in one paste consumes one loop per
@@ -279,14 +262,11 @@ const (
 	// the clipboard when you copy files. Its bytes are a text/uri-list body
 	// (RFC 2483): file URIs, one per line, separated by CRLF.
 	//
-	// Each platform stores a file list its own way (CF_HDROP on Windows,
-	// NSFilenamesPboardType on macOS, text/uri-list on X11 and Wayland) and
-	// this format translates between them, so the same code copies files
-	// everywhere. Use ReadFiles and WriteFiles to work in paths rather than
-	// URIs; Read and Write give the raw text/uri-list bytes.
-	//
-	// Desktop only: on iOS, Android and in CGO-disabled builds a file list is
-	// neither readable nor writable, and the API degrades as it does elsewhere.
+	// Each platform stores a file list its own way (NSFilenamesPboardType
+	// on macOS, text/uri-list on X11 and Wayland) and this format translates
+	// between them, so the same code copies files everywhere. Use ReadFiles and
+	// WriteFiles to work in paths rather than URIs; Read and Write give the raw
+	// text/uri-list bytes.
 	FmtFiles
 )
 
@@ -303,15 +283,14 @@ var (
 // Call it once, before any other function; calling it again returns the same
 // result.
 //
-//	if err := clipboard.Init(); err != nil {
+//	if err := clipx.Init(); err != nil {
 //		log.Fatal(err)
 //	}
 //
 // It fails, with an error wrapping ErrUnavailable, when there is nothing to
-// talk to: on Linux and the BSDs, neither a Wayland compositor offering
-// data-control nor an X server; in the browser, no navigator.clipboard; and on
-// a platform that needs Cgo, a build with CGO_ENABLED=0. After a failed Init,
-// Read and Write return errors and Watch delivers nothing.
+// talk to: on Linux, neither a Wayland compositor offering data-control nor an
+// X server. After a failed Init, Read and Write return errors and Watch
+// delivers nothing.
 func Init() error {
 	initOnce.Do(func() {
 		initError = initialize()
@@ -383,10 +362,10 @@ func (i Item) apply(c *config) { c.items = append(c.items, i) }
 // clipboard in one operation, so a consuming application can take the richest
 // one it understands — plain text and HTML from a single copy, for instance:
 //
-//	html := clipboard.Register("text/html")
-//	clipboard.WriteAll(ctx,
-//		clipboard.Item{Format: html, Bytes: []byte("<b>hi</b>")},
-//		clipboard.Item{Format: clipboard.FmtText, Bytes: []byte("hi")},
+//	html := clipx.Register("text/html")
+//	clipx.WriteAll(ctx,
+//		clipx.Item{Format: html, Bytes: []byte("<b>hi</b>")},
+//		clipx.Item{Format: clipx.FmtText, Bytes: []byte("hi")},
 //	)
 //
 // Order is preference, most preferred first: it is what tells the consumer
@@ -407,9 +386,6 @@ func (i Item) apply(c *config) { c.items = append(c.items, i) }
 // The returned channel behaves as Write's does: it receives one value, and is
 // then closed, when something else later replaces the whole set. Given no
 // items, WriteAll does nothing and returns a nil channel and a nil error.
-//
-// Multi-representation clipboards are a desktop feature. On iOS, Android and in
-// the browser only the most preferred item is published.
 //
 // Pass FromPrimary to publish to the primary selection instead, or Loops to
 // limit how many times the set is served.
@@ -486,14 +462,13 @@ func toPNG(buf []byte) []byte {
 // if it holds no file list. It is Read(FmtFiles) with the text/uri-list body
 // parsed into paths:
 //
-//	paths, _ := clipboard.ReadFiles(ctx)
+//	paths, _ := clipx.ReadFiles(ctx)
 //	for _, path := range paths {
 //		fmt.Println(path)
 //	}
 //
-// A URI that does not name a local file — a remote one, or a path this platform
-// cannot express — is skipped rather than guessed at, so the result can be
-// shorter than what the clipboard holds.
+// A URI that does not name a local file is skipped rather than guessed at, so
+// the result can be shorter than what the clipboard holds.
 func ReadFiles(ctx context.Context, opts ...Option) ([]string, error) {
 	buf, err := Read(ctx, FmtFiles, opts...)
 	if err != nil {
@@ -524,8 +499,7 @@ type Data struct {
 	Bytes  []byte
 	// Sensitive reports that the application that copied this marked it as
 	// sensitive, as password managers do with passwords; see Sensitive. A
-	// tool that keeps or shares what is copied should drop it. It is false
-	// wherever the platform has no such marker.
+	// tool that keeps or shares what is copied should drop it.
 	Sensitive bool
 }
 
@@ -534,7 +508,7 @@ type Data struct {
 // seen in, so one Watch can observe several formats; with none given, it
 // observes FmtText, FmtImage and FmtFiles.
 //
-//	for data := range clipboard.Watch(ctx, clipboard.FmtText) {
+//	for data := range clipx.Watch(ctx, clipx.FmtText) {
 //		fmt.Println(string(data.Bytes))
 //	}
 //

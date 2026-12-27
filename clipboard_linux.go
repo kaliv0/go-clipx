@@ -6,7 +6,7 @@
 
 //go:build linux && !android
 
-package clipboard
+package clipx
 
 // Linux clipboard dispatch. Both backends are pure Go: the native Wayland
 // backend (clipboard_wayland.go) when a data-control manager is present,

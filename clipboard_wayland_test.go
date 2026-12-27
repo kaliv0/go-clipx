@@ -4,9 +4,9 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-//go:build (linux || freebsd || openbsd || netbsd) && !android
+//go:build linux && !android
 
-package clipboard
+package clipx
 
 import (
 	"context"
@@ -19,9 +19,9 @@ import (
 
 // TestWaylandDiscoverGlobals verifies the wire core can connect to a Wayland
 // compositor and discover the globals the data-control backend needs: a seat
-// and a data-control manager. It runs under the headless sway compositor in CI,
-// on Linux and on FreeBSD (hack/test-wayland.sh / the wayland_test and
-// freebsd_wayland_test jobs), and skips when not in a Wayland session.
+// and a data-control manager. It runs under the headless sway compositor in CI
+// (hack/test-wayland.sh / the wayland_test job), and skips when not in a
+// Wayland session.
 func TestWaylandDiscoverGlobals(t *testing.T) {
 	if os.Getenv("WAYLAND_DISPLAY") == "" {
 		t.Skip("not a Wayland session (WAYLAND_DISPLAY unset)")
@@ -48,8 +48,8 @@ func TestWaylandDiscoverGlobals(t *testing.T) {
 }
 
 // TestDataControlBind pins which data-control versions carry the primary
-// selection. It needs no compositor, so it guards the rule on every Linux and
-// BSD run — including against the compositors CI does not have, since each one
+// selection. It needs no compositor, so it guards the rule on every Linux
+// run — including against the compositors CI does not have, since each one
 // offers only some of these interfaces and versions.
 //
 // ext-data-control has had the primary selection since version 1; only the

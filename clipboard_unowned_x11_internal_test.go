@@ -4,9 +4,9 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-//go:build (linux || freebsd || openbsd || netbsd) && !android
+//go:build linux && !android
 
-package clipboard
+package clipx
 
 import (
 	"context"

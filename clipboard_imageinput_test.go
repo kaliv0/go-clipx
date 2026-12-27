@@ -4,7 +4,7 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-package clipboard_test
+package clipx_test
 
 import (
 	"bytes"
@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.design/x/clipboard"
+	"github.com/kaliv0/go-clipx"
 )
 
 // TestWriteImageAcceptsJPEG verifies Write(FmtImage, ...) accepts a non-PNG
@@ -25,11 +25,6 @@ import (
 // stored under the image format and Read would return non-PNG data.
 func TestWriteImageAcceptsJPEG(t *testing.T) {
 	skipWithoutClipboard(t)
-	// Ensure the backend is initialized (selects Wayland vs X11); this test may
-	// run before TestClipboardInit, and Write/Read need the backend resolved.
-	if err := clipboard.Init(); err != nil {
-		t.Skipf("clipboard unavailable: %v", err)
-	}
 
 	src := image.NewRGBA(image.Rect(0, 0, 8, 8))
 	for y := 0; y < 8; y++ {
@@ -42,13 +37,13 @@ func TestWriteImageAcceptsJPEG(t *testing.T) {
 		t.Fatalf("jpeg encode: %v", err)
 	}
 
-	clipboard.Write(context.TODO(), clipboard.FmtImage, jbuf.Bytes())
+	clipx.Write(context.TODO(), clipx.FmtImage, jbuf.Bytes())
 
 	// Poll Read: on some backends (Wayland data-control) a freshly set
 	// selection takes a moment to be visible to a new reader connection.
 	var got []byte
 	for i := 0; i < 50; i++ {
-		if got, _ = clipboard.Read(context.TODO(), clipboard.FmtImage); got != nil {
+		if got, _ = clipx.Read(context.TODO(), clipx.FmtImage); got != nil {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)

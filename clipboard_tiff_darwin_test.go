@@ -6,7 +6,7 @@
 
 //go:build darwin && !ios
 
-package clipboard_test
+package clipx_test
 
 import (
 	"bytes"
@@ -17,7 +17,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"golang.design/x/clipboard"
+	"github.com/kaliv0/go-clipx"
 )
 
 // TestReadImageTIFF verifies that reading an image works when the clipboard
@@ -48,7 +48,7 @@ func TestReadImageTIFF(t *testing.T) {
 		t.Skipf("osascript unavailable: %v: %s", err, out)
 	}
 
-	b, _ := clipboard.Read(context.TODO(), clipboard.FmtImage)
+	b, _ := clipx.Read(context.TODO(), clipx.FmtImage)
 	if b == nil {
 		t.Fatal("reading a TIFF-only clipboard returned nil, want PNG data")
 	}

@@ -4,7 +4,7 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-package clipboard_test
+package clipx_test
 
 import (
 	"bytes"
@@ -14,17 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"golang.design/x/clipboard"
+	"github.com/kaliv0/go-clipx"
 )
 
 // hasPrimarySelection reports whether this platform has a second clipboard at
-// all. X11 and Wayland do; nothing else does.
+// all. X11 and Wayland do; macOS does not.
 func hasPrimarySelection() bool {
-	switch runtime.GOOS {
-	case "linux", "freebsd", "openbsd", "netbsd":
-		return true
-	}
-	return false
+	return runtime.GOOS == "linux"
 }
 
 func primaryReady(t *testing.T) {
@@ -33,9 +29,6 @@ func primaryReady(t *testing.T) {
 	skipWithoutClipboard(t)
 	if os.Getenv("WAYLAND_DISPLAY") != "" {
 		t.Skip("Wayland primary selection is covered by the cross-process interop test")
-	}
-	if err := clipboard.Init(); err != nil {
-		t.Skipf("clipboard unavailable: %v", err)
 	}
 }
 
@@ -54,14 +47,14 @@ func TestPrimarySelectionIsIndependent(t *testing.T) {
 	onClipboard := []byte("copied with ctrl-c")
 	onPrimary := []byte("selected with the mouse")
 
-	clipboard.Write(context.TODO(), clipboard.FmtText, onClipboard)
-	clipboard.Write(context.TODO(), clipboard.FmtText, onPrimary, clipboard.FromPrimary())
+	clipx.Write(context.TODO(), clipx.FmtText, onClipboard)
+	clipx.Write(context.TODO(), clipx.FmtText, onPrimary, clipx.FromPrimary())
 
-	if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText); !bytes.Equal(got, onClipboard) {
+	if got, _ := clipx.Read(context.TODO(), clipx.FmtText); !bytes.Equal(got, onClipboard) {
 		t.Fatalf("Read(FmtText) = %q, want %q: the primary write disturbed the clipboard",
 			got, onClipboard)
 	}
-	if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText, clipboard.FromPrimary()); !bytes.Equal(got, onPrimary) {
+	if got, _ := clipx.Read(context.TODO(), clipx.FmtText, clipx.FromPrimary()); !bytes.Equal(got, onPrimary) {
 		t.Fatalf("Read(FmtText, FromPrimary()) = %q, want %q", got, onPrimary)
 	}
 }
@@ -75,17 +68,17 @@ func TestPrimarySelectionEnumerates(t *testing.T) {
 		t.Skipf("%s has no primary selection", runtime.GOOS)
 	}
 
-	html := clipboard.Register("text/html")
-	clipboard.Write(context.TODO(), html, []byte("<b>clipboard</b>"))
-	clipboard.Write(context.TODO(), clipboard.FmtText, []byte("primary"), clipboard.FromPrimary())
+	html := clipx.Register("text/html")
+	clipx.Write(context.TODO(), html, []byte("<b>clipboard</b>"))
+	clipx.Write(context.TODO(), clipx.FmtText, []byte("primary"), clipx.FromPrimary())
 
 	var sawText bool
-	primary, _ := clipboard.Formats(context.TODO(), clipboard.FromPrimary())
+	primary, _ := clipx.Formats(context.TODO(), clipx.FromPrimary())
 	for _, f := range primary {
 		if f == html {
 			t.Fatalf("Formats(FromPrimary()) = %v, want it not to report the clipboard's text/html", primary)
 		}
-		if f == clipboard.FmtText {
+		if f == clipx.FmtText {
 			sawText = true
 		}
 	}
@@ -105,8 +98,8 @@ func TestPrimarySelectionWatch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	clipboard.Write(context.TODO(), clipboard.FmtText, []byte(""), clipboard.FromPrimary())
-	ch := clipboard.Watch(ctx, clipboard.FmtText, clipboard.FromPrimary())
+	clipx.Write(context.TODO(), clipx.FmtText, []byte(""), clipx.FromPrimary())
+	ch := clipx.Watch(ctx, clipx.FmtText, clipx.FromPrimary())
 
 	want := []byte("selection changed")
 	done := make(chan struct{})
@@ -119,7 +112,7 @@ func TestPrimarySelectionWatch(t *testing.T) {
 			case <-ctx.Done():
 				return
 			case <-tk.C:
-				clipboard.Write(context.TODO(), clipboard.FmtText, want, clipboard.FromPrimary())
+				clipx.Write(context.TODO(), clipx.FmtText, want, clipx.FromPrimary())
 			}
 		}
 	}()
@@ -151,25 +144,25 @@ func TestPrimarySelectionDegradesSafely(t *testing.T) {
 	}
 
 	kept := []byte("what the user copied")
-	clipboard.Write(context.TODO(), clipboard.FmtText, kept)
+	clipx.Write(context.TODO(), clipx.FmtText, kept)
 
-	if ch, _ := clipboard.Write(context.TODO(), clipboard.FmtText, []byte("must not land"), clipboard.FromPrimary()); ch != nil {
+	if ch, _ := clipx.Write(context.TODO(), clipx.FmtText, []byte("must not land"), clipx.FromPrimary()); ch != nil {
 		t.Fatal("Write(..., FromPrimary()) reported success on a platform with no primary selection")
 	}
-	if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText); !bytes.Equal(got, kept) {
+	if got, _ := clipx.Read(context.TODO(), clipx.FmtText); !bytes.Equal(got, kept) {
 		t.Fatalf("Read(FmtText) = %q, want %q: a primary write must not touch the clipboard", got, kept)
 	}
-	if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText, clipboard.FromPrimary()); got != nil {
+	if got, _ := clipx.Read(context.TODO(), clipx.FmtText, clipx.FromPrimary()); got != nil {
 		t.Fatalf("Read(FmtText, FromPrimary()) = %q, want nil", got)
 	}
-	if got, _ := clipboard.Formats(context.TODO(), clipboard.FromPrimary()); len(got) != 0 {
+	if got, _ := clipx.Formats(context.TODO(), clipx.FromPrimary()); len(got) != 0 {
 		t.Fatalf("Formats(FromPrimary()) = %v, want empty", got)
 	}
 
 	// A watch that can never fire must close rather than hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ch := clipboard.Watch(ctx, clipboard.FmtText, clipboard.FromPrimary())
+	ch := clipx.Watch(ctx, clipx.FmtText, clipx.FromPrimary())
 	select {
 	case _, ok := <-ch:
 		if ok {
@@ -189,10 +182,10 @@ func TestOptionsAreSourceCompatible(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	clipboard.Write(context.TODO(), clipboard.FmtText, []byte("x"))
-	clipboard.WriteAll(context.TODO(), clipboard.Item{Format: clipboard.FmtText, Bytes: []byte("x")})
-	_, _ = clipboard.Read(context.TODO(), clipboard.FmtText)
-	_, _ = clipboard.Formats(context.TODO())
-	_ = clipboard.Watch(ctx, clipboard.FmtText)
-	_ = clipboard.Watch(ctx)
+	clipx.Write(context.TODO(), clipx.FmtText, []byte("x"))
+	clipx.WriteAll(context.TODO(), clipx.Item{Format: clipx.FmtText, Bytes: []byte("x")})
+	_, _ = clipx.Read(context.TODO(), clipx.FmtText)
+	_, _ = clipx.Formats(context.TODO())
+	_ = clipx.Watch(ctx, clipx.FmtText)
+	_ = clipx.Watch(ctx)
 }

@@ -4,37 +4,35 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-//go:build cgo
-
-package clipboard_test
+package clipx_test
 
 import (
 	"context"
 	"fmt"
 	"time"
 
-	"golang.design/x/clipboard"
+	"github.com/kaliv0/go-clipx"
 )
 
 func ExampleWrite() {
-	err := clipboard.Init()
+	err := clipx.Init()
 	if err != nil {
 		panic(err)
 	}
 
-	if _, err := clipboard.Write(context.Background(), clipboard.FmtText, []byte("Hello, 世界")); err != nil {
+	if _, err := clipx.Write(context.Background(), clipx.FmtText, []byte("Hello, 世界")); err != nil {
 		panic(err)
 	}
 	// Output:
 }
 
 func ExampleRead() {
-	err := clipboard.Init()
+	err := clipx.Init()
 	if err != nil {
 		panic(err)
 	}
 
-	b, err := clipboard.Read(context.Background(), clipboard.FmtText)
+	b, err := clipx.Read(context.Background(), clipx.FmtText)
 	if err != nil {
 		panic(err)
 	}
@@ -44,7 +42,7 @@ func ExampleRead() {
 }
 
 func ExampleWatch() {
-	err := clipboard.Init()
+	err := clipx.Init()
 	if err != nil {
 		panic(err)
 	}
@@ -52,9 +50,9 @@ func ExampleWatch() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*2)
 	defer cancel()
 
-	changed := clipboard.Watch(context.Background(), clipboard.FmtText)
+	changed := clipx.Watch(context.Background(), clipx.FmtText)
 	go func(ctx context.Context) {
-		clipboard.Write(ctx, clipboard.FmtText, []byte("你好，world"))
+		clipx.Write(ctx, clipx.FmtText, []byte("你好，world"))
 	}(ctx)
 	fmt.Println(string((<-changed).Bytes))
 	// Output:
@@ -68,10 +66,10 @@ func ExampleWatch() {
 //
 // Register needs no Init — it only allocates the token.
 func ExampleRegister() {
-	jpg := clipboard.Register("image/jpeg")
+	jpg := clipx.Register("image/jpeg")
 
-	fmt.Println(clipboard.FmtImage.MIME()) // re-encoded to this, always
-	fmt.Println(jpg.MIME())                // exchanged verbatim
+	fmt.Println(clipx.FmtImage.MIME()) // re-encoded to this, always
+	fmt.Println(jpg.MIME())            // exchanged verbatim
 	// Output:
 	// image/png
 	// image/jpeg

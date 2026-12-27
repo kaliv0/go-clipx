@@ -4,7 +4,7 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-package clipboard_test
+package clipx_test
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.design/x/clipboard"
+	"github.com/kaliv0/go-clipx"
 )
 
 // TestWatchNoGoroutineLeakOnCancel ensures a watcher whose consumer has stopped
@@ -23,9 +23,6 @@ import (
 // cancels all and asserts the goroutines return to baseline.
 func TestWatchNoGoroutineLeakOnCancel(t *testing.T) {
 	skipWithoutClipboard(t)
-	if err := clipboard.Init(); err != nil {
-		t.Skipf("clipboard unavailable: %v", err)
-	}
 
 	settle := func() int {
 		for i := 0; i < 8; i++ {
@@ -41,14 +38,14 @@ func TestWatchNoGoroutineLeakOnCancel(t *testing.T) {
 	for i := range cancels {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancels[i] = cancel
-		clipboard.Watch(ctx, clipboard.FmtText) // never read the channel
+		clipx.Watch(ctx, clipx.FmtText) // never read the channel
 	}
 
 	// Continuously change the clipboard (across several poll intervals) so every
 	// watcher detects a change and fills its size-1 buffer, then detects another
 	// and blocks trying to send it (nobody is reading).
 	for i := 0; i < 16; i++ {
-		clipboard.Write(context.TODO(), clipboard.FmtText, fmt.Appendf(nil, "leak-probe-%d", i))
+		clipx.Write(context.TODO(), clipx.FmtText, fmt.Appendf(nil, "leak-probe-%d", i))
 		time.Sleep(250 * time.Millisecond)
 	}
 

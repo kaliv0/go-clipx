@@ -1,0 +1,23 @@
+# https://golangci-lint.run/usage/configuration/
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  enable:
+    - govet
+    - staticcheck
+  disable:
+    - errcheck
+  exclusions:
+    rules:
+      # The pointer comes from an NSString, not from Go memory.
+      - path: clipboard_darwin\.go
+        linters: [govet]
+        text: possible misuse of unsafe\.Pointer
+        source: unsafe\.Pointer\(p\)
+      # Only the Linux backends name it, so the macOS run sees it as unused.
+      - path: clipboard\.go
+        linters: [unused]
+        text: const selClipboard is unused

@@ -4,7 +4,7 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-package clipboard_test
+package clipx_test
 
 import (
 	"bytes"
@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.design/x/clipboard"
+	"github.com/kaliv0/go-clipx"
 )
 
 // customRoundTrip writes and reads back several custom formats, asserting the
@@ -53,8 +53,8 @@ func customRoundTrip(t *testing.T) {
 		customExact(t, f.mime, data)
 
 		// ReadAs decodes the same bytes through a caller-supplied function.
-		token := clipboard.Register(f.mime)
-		n, err := clipboard.ReadAs(context.TODO(), token, func(b []byte) (int, error) { return len(b), nil })
+		token := clipx.Register(f.mime)
+		n, err := clipx.ReadAs(context.TODO(), token, func(b []byte) (int, error) { return len(b), nil })
 		if err != nil {
 			t.Fatalf("ReadAs(%s): %v", f.mime, err)
 		}
@@ -64,8 +64,8 @@ func customRoundTrip(t *testing.T) {
 	}
 
 	// A different, unwritten custom format reads back as nil / ErrNoData.
-	other := clipboard.Register("application/x.golang-design.clipboard-test-absent")
-	if got, _ := clipboard.Read(context.TODO(), other); got != nil {
+	other := clipx.Register("application/x.golang-design.clipboard-test-absent")
+	if got, _ := clipx.Read(context.TODO(), other); got != nil {
 		t.Fatalf("unwritten custom format should read nil, got %v", got)
 	}
 }
@@ -77,12 +77,12 @@ func customRoundTrip(t *testing.T) {
 func customExact(t *testing.T, mime string, want []byte) {
 	t.Helper()
 
-	f := clipboard.Register(mime)
-	clipboard.Write(context.TODO(), f, want)
+	f := clipx.Register(mime)
+	clipx.Write(context.TODO(), f, want)
 
 	var got []byte
 	for i := 0; i < 50; i++ {
-		if got, _ = clipboard.Read(context.TODO(), f); got != nil {
+		if got, _ = clipx.Read(context.TODO(), f); got != nil {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)

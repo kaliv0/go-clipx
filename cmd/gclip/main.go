@@ -4,7 +4,7 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-package main // go install golang.design/x/clipboard/cmd/gclip@latest
+package main // go install github.com/kaliv0/go-clipx/cmd/gclip@latest
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"golang.design/x/clipboard"
+	"github.com/kaliv0/go-clipx"
 )
 
 func usage() {
@@ -45,7 +45,7 @@ var (
 )
 
 func init() {
-	err := clipboard.Init()
+	err := clipx.Init()
 	if err != nil {
 		panic(err)
 	}
@@ -70,16 +70,16 @@ func main() {
 }
 
 func cpy() error {
-	t := clipboard.FmtText
+	var t clipx.Format
 	ext := filepath.Ext(*file)
 
 	switch ext {
 	case ".png":
-		t = clipboard.FmtImage
+		t = clipx.FmtImage
 	case ".txt":
 		fallthrough
 	default:
-		t = clipboard.FmtText
+		t = clipx.FmtText
 	}
 
 	var (
@@ -101,7 +101,7 @@ func cpy() error {
 	}
 
 	// Wait until clipboard content has been changed.
-	changed, err := clipboard.Write(context.TODO(), t, b)
+	changed, err := clipx.Write(context.TODO(), t, b)
 	if err != nil {
 		return err
 	}
@@ -112,9 +112,9 @@ func cpy() error {
 func pst() (err error) {
 	var b []byte
 
-	b, _ = clipboard.Read(context.TODO(), clipboard.FmtText)
+	b, _ = clipx.Read(context.TODO(), clipx.FmtText)
 	if b == nil {
-		b, _ = clipboard.Read(context.TODO(), clipboard.FmtImage)
+		b, _ = clipx.Read(context.TODO(), clipx.FmtImage)
 	}
 
 	if *file != "" && b != nil {

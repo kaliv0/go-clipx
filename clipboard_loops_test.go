@@ -4,7 +4,7 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-package clipboard_test
+package clipx_test
 
 import (
 	"bytes"
@@ -14,18 +14,14 @@ import (
 	"testing"
 	"time"
 
-	"golang.design/x/clipboard"
+	"github.com/kaliv0/go-clipx"
 )
 
 // ownerServed reports whether this platform serves pastes from the writing
-// process, which is what makes a serve countable. X11 and Wayland do; Windows
-// and macOS copy into an OS-owned store instead.
+// process, which is what makes a serve countable. X11 and Wayland do; macOS
+// copies into an OS-owned store instead.
 func ownerServed() bool {
-	switch runtime.GOOS {
-	case "linux", "freebsd", "openbsd", "netbsd":
-		return true
-	}
-	return false
+	return runtime.GOOS == "linux"
 }
 
 func loopsReady(t *testing.T) {
@@ -35,9 +31,6 @@ func loopsReady(t *testing.T) {
 	if os.Getenv("WAYLAND_DISPLAY") != "" {
 		t.Skip("Wayland loops are covered by the cross-process interop test")
 	}
-	if err := clipboard.Init(); err != nil {
-		t.Skipf("clipboard unavailable: %v", err)
-	}
 }
 
 // loopsFormat is a private format for the serve-limit tests. It must not be one
@@ -46,7 +39,7 @@ func loopsReady(t *testing.T) {
 // from an earlier test can eat the one serve under test before the test does.
 // That is what made this flaky under CGO_ENABLED=0 — the timing shifted enough
 // for a cancelled-but-not-yet-exited watcher to get there first.
-var loopsFormat = clipboard.Register("application/x.golang-design.clipboard-loops")
+var loopsFormat = clipx.Register("application/x.golang-design.clipboard-loops")
 
 // TestLoopsDropsAfterServing is the point of #22: data written with Loops(1) is
 // pastable once and then gone, so a secret does not sit on the clipboard until
@@ -61,12 +54,12 @@ func TestLoopsDropsAfterServing(t *testing.T) {
 	}
 
 	secret := []byte("pasted once, then gone")
-	dropped, _ := clipboard.Write(context.TODO(), loopsFormat, secret, clipboard.Loops(1))
+	dropped, _ := clipx.Write(context.TODO(), loopsFormat, secret, clipx.Loops(1))
 	if dropped == nil {
 		t.Fatal("Write with Loops reported failure")
 	}
 
-	if got, _ := clipboard.Read(context.TODO(), loopsFormat); !bytes.Equal(got, secret) {
+	if got, _ := clipx.Read(context.TODO(), loopsFormat); !bytes.Equal(got, secret) {
 		t.Fatalf("first Read = %q, want %q: the one allowed serve must work", got, secret)
 	}
 
@@ -79,7 +72,7 @@ func TestLoopsDropsAfterServing(t *testing.T) {
 		t.Fatal("the write never reported its data gone after the single allowed serve")
 	}
 
-	if got, _ := clipboard.Read(context.TODO(), loopsFormat); bytes.Equal(got, secret) {
+	if got, _ := clipx.Read(context.TODO(), loopsFormat); bytes.Equal(got, secret) {
 		t.Fatalf("Read still returns %q after the single allowed serve: "+
 			"Loops(1) did not drop the data", got)
 	}
@@ -94,10 +87,10 @@ func TestLoopsUnlimitedByDefault(t *testing.T) {
 	}
 
 	want := []byte("stays put")
-	clipboard.Write(context.TODO(), loopsFormat, want, clipboard.Loops(0))
+	clipx.Write(context.TODO(), loopsFormat, want, clipx.Loops(0))
 
 	for i := range 3 {
-		if got, _ := clipboard.Read(context.TODO(), loopsFormat); !bytes.Equal(got, want) {
+		if got, _ := clipx.Read(context.TODO(), loopsFormat); !bytes.Equal(got, want) {
 			t.Fatalf("read %d = %q, want %q: Loops(0) means unlimited", i, got, want)
 		}
 	}
@@ -114,11 +107,11 @@ func TestLoopsIgnoredWhereUnsupported(t *testing.T) {
 	}
 
 	want := []byte("stays until replaced")
-	if ch, _ := clipboard.Write(context.TODO(), clipboard.FmtText, want, clipboard.Loops(1)); ch == nil {
+	if ch, _ := clipx.Write(context.TODO(), clipx.FmtText, want, clipx.Loops(1)); ch == nil {
 		t.Fatal("Write with Loops failed; it should succeed and ignore the limit")
 	}
 	for i := range 3 {
-		if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText); !bytes.Equal(got, want) {
+		if got, _ := clipx.Read(context.TODO(), clipx.FmtText); !bytes.Equal(got, want) {
 			t.Fatalf("read %d = %q, want %q: Loops is a no-op here, not a delete", i, got, want)
 		}
 	}

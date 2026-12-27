@@ -6,7 +6,7 @@
 
 //go:build linux && !android
 
-package clipboard
+package clipx
 
 import (
 	"context"

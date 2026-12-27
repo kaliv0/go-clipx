@@ -6,7 +6,7 @@
 
 //go:build darwin && !ios
 
-package clipboard
+package clipx
 
 import (
 	"bytes"

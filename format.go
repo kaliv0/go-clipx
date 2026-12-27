@@ -4,7 +4,7 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-package clipboard
+package clipx
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 // ErrNoData is returned by Read, ReadAs and ReadFiles when the clipboard holds
 // nothing in the requested format. It is the ordinary "nothing to paste" case,
 // not a failure to reach the clipboard.
-var ErrNoData = errors.New("clipboard: no data available for the given format")
+var ErrNoData = errors.New("clipx: no data available for the given format")
 
 // The custom-format registry maps a portable MIME-type string to an opaque
 // Format token (and back). The built-in tokens are not part of the registry;
@@ -95,9 +95,7 @@ func (f Format) MIME() string {
 //
 // Pass FromPrimary to enumerate the primary selection instead.
 //
-// It returns an empty slice when the clipboard is empty or unavailable — for
-// example on iOS/Android or in a CGO-disabled build, where it degrades like the
-// rest of the API rather than panicking.
+// It returns an empty slice when the clipboard is empty or unavailable.
 func Formats(ctx context.Context, opts ...Option) ([]Format, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -135,7 +133,7 @@ func normalizeFormats(in []Format) []Format {
 
 // ReadAs reads the clipboard in format f and decodes it with decode:
 //
-//	doc, err := clipboard.ReadAs(ctx, html, parseHTML) // parseHTML: func([]byte) (*Node, error)
+//	doc, err := clipx.ReadAs(ctx, html, parseHTML) // parseHTML: func([]byte) (*Node, error)
 //
 // It returns the zero value of T and ErrNoData when the clipboard holds nothing
 // in that format, or the zero value and decode's error when decoding fails.

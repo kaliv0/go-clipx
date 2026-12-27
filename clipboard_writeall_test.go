@@ -4,7 +4,7 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-package clipboard_test
+package clipx_test
 
 import (
 	"bytes"
@@ -15,11 +15,11 @@ import (
 	"os"
 	"testing"
 
-	"golang.design/x/clipboard"
+	"github.com/kaliv0/go-clipx"
 )
 
-// writeAllReady skips when this platform or build cannot exercise a
-// same-process multi-format round-trip.
+// writeAllReady skips when this platform cannot exercise a same-process
+// multi-format round-trip.
 func writeAllReady(t *testing.T) {
 	t.Helper()
 
@@ -28,9 +28,6 @@ func writeAllReady(t *testing.T) {
 	// so Wayland is covered cross-process instead (clipboard_writeall_wayland_test.go).
 	if os.Getenv("WAYLAND_DISPLAY") != "" {
 		t.Skip("Wayland multi-format writes are covered by the cross-process interop test")
-	}
-	if err := clipboard.Init(); err != nil {
-		t.Skipf("clipboard unavailable: %v", err)
 	}
 }
 
@@ -42,35 +39,35 @@ func writeAllReady(t *testing.T) {
 func TestWriteAll(t *testing.T) {
 	writeAllReady(t)
 
-	html := clipboard.Register("text/html")
+	html := clipx.Register("text/html")
 	markup := []byte("<b>hi</b>")
 	plain := []byte("hi")
 
-	if ch, _ := clipboard.WriteAll(context.TODO(),
-		clipboard.Item{Format: html, Bytes: markup},
-		clipboard.Item{Format: clipboard.FmtText, Bytes: plain},
+	if ch, _ := clipx.WriteAll(context.TODO(),
+		clipx.Item{Format: html, Bytes: markup},
+		clipx.Item{Format: clipx.FmtText, Bytes: plain},
 	); ch == nil {
 		t.Fatal("WriteAll reported failure")
 	}
 
-	if got, _ := clipboard.Read(context.TODO(), html); !bytes.Equal(got, markup) {
+	if got, _ := clipx.Read(context.TODO(), html); !bytes.Equal(got, markup) {
 		t.Fatalf(`Read(Register("text/html")) = %q, want %q`, got, markup)
 	}
-	if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText); !bytes.Equal(got, plain) {
+	if got, _ := clipx.Read(context.TODO(), clipx.FmtText); !bytes.Equal(got, plain) {
 		t.Fatalf("Read(FmtText) = %q, want %q", got, plain)
 	}
 
 	// Reading each format proves the bytes are served; enumeration is a
 	// different code path on every backend — the TARGETS reply on X11,
-	// EnumClipboardFormats on Windows, the pasteboard's type list on macOS —
-	// and it is what a consumer uses to discover there is a richer option.
+	// the pasteboard's type list on macOS — and it is what a consumer uses to
+	// discover there is a richer option.
 	var sawHTML, sawText bool
-	formats, _ := clipboard.Formats(context.TODO())
+	formats, _ := clipx.Formats(context.TODO())
 	for _, f := range formats {
 		switch f {
 		case html:
 			sawHTML = true
-		case clipboard.FmtText:
+		case clipx.FmtText:
 			sawText = true
 		}
 	}
@@ -87,15 +84,15 @@ func TestWriteAll(t *testing.T) {
 func TestWriteReplacesPreviousWrite(t *testing.T) {
 	writeAllReady(t)
 
-	html := clipboard.Register("text/html")
-	clipboard.Write(context.TODO(), html, []byte("<b>dropped</b>"))
-	clipboard.Write(context.TODO(), clipboard.FmtText, []byte("survives"))
+	html := clipx.Register("text/html")
+	clipx.Write(context.TODO(), html, []byte("<b>dropped</b>"))
+	clipx.Write(context.TODO(), clipx.FmtText, []byte("survives"))
 
-	if got, _ := clipboard.Read(context.TODO(), html); got != nil {
+	if got, _ := clipx.Read(context.TODO(), html); got != nil {
 		t.Fatalf(`Read(Register("text/html")) = %q after a later Write, want nil: `+
 			`a single Write is supposed to replace the whole clipboard`, got)
 	}
-	if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText); !bytes.Equal(got, []byte("survives")) {
+	if got, _ := clipx.Read(context.TODO(), clipx.FmtText); !bytes.Equal(got, []byte("survives")) {
 		t.Fatalf("Read(FmtText) = %q, want %q", got, "survives")
 	}
 }
@@ -106,12 +103,12 @@ func TestWriteReplacesPreviousWrite(t *testing.T) {
 func TestWriteAllOrderIsPreference(t *testing.T) {
 	writeAllReady(t)
 
-	clipboard.WriteAll(context.TODO(),
-		clipboard.Item{Format: clipboard.FmtText, Bytes: []byte("preferred")},
-		clipboard.Item{Format: clipboard.FmtText, Bytes: []byte("ignored")},
+	clipx.WriteAll(context.TODO(),
+		clipx.Item{Format: clipx.FmtText, Bytes: []byte("preferred")},
+		clipx.Item{Format: clipx.FmtText, Bytes: []byte("ignored")},
 	)
 
-	if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText); !bytes.Equal(got, []byte("preferred")) {
+	if got, _ := clipx.Read(context.TODO(), clipx.FmtText); !bytes.Equal(got, []byte("preferred")) {
 		t.Fatalf("Read(FmtText) = %q, want %q (the earlier item wins)", got, "preferred")
 	}
 }
@@ -133,17 +130,17 @@ func TestWriteAllNormalizesImages(t *testing.T) {
 	}
 
 	plain := []byte("a picture")
-	clipboard.WriteAll(context.TODO(),
-		clipboard.Item{Format: clipboard.FmtImage, Bytes: jbuf.Bytes()},
-		clipboard.Item{Format: clipboard.FmtText, Bytes: plain},
+	clipx.WriteAll(context.TODO(),
+		clipx.Item{Format: clipx.FmtImage, Bytes: jbuf.Bytes()},
+		clipx.Item{Format: clipx.FmtText, Bytes: plain},
 	)
 
-	got, _ := clipboard.Read(context.TODO(), clipboard.FmtImage)
+	got, _ := clipx.Read(context.TODO(), clipx.FmtImage)
 	if len(got) < 8 || !bytes.Equal(got[:8], []byte("\x89PNG\r\n\x1a\n")) {
 		t.Fatalf("Read(FmtImage) did not return PNG-encoded bytes (got %d bytes, prefix %v)",
 			len(got), got[:min(8, len(got))])
 	}
-	if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText); !bytes.Equal(got, plain) {
+	if got, _ := clipx.Read(context.TODO(), clipx.FmtText); !bytes.Equal(got, plain) {
 		t.Fatalf("Read(FmtText) = %q, want %q", got, plain)
 	}
 }
@@ -154,12 +151,12 @@ func TestWriteAllNoItems(t *testing.T) {
 	writeAllReady(t)
 
 	kept := []byte("keep me")
-	clipboard.Write(context.TODO(), clipboard.FmtText, kept)
+	clipx.Write(context.TODO(), clipx.FmtText, kept)
 
-	if ch, _ := clipboard.WriteAll(context.TODO()); ch != nil {
+	if ch, _ := clipx.WriteAll(context.TODO()); ch != nil {
 		t.Fatal("WriteAll() with no items returned a channel, want nil")
 	}
-	if got, _ := clipboard.Read(context.TODO(), clipboard.FmtText); !bytes.Equal(got, kept) {
+	if got, _ := clipx.Read(context.TODO(), clipx.FmtText); !bytes.Equal(got, kept) {
 		t.Fatalf("Read(FmtText) = %q after WriteAll(), want the clipboard untouched (%q)", got, kept)
 	}
 }

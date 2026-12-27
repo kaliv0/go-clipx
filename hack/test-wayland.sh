@@ -13,11 +13,12 @@
 #
 # Usage:
 #   hack/test-wayland.sh
-#   GO_VERSION=1.24 CONTAINER=podman hack/test-wayland.sh
+#   GO_VERSION=1.27 CONTAINER=podman hack/test-wayland.sh
+#   SWAY_SUITE=sid hack/test-wayland.sh   # newer sway, tests ext-data-control
 
 set -euo pipefail
 
-GO_VERSION="${GO_VERSION:-1.24}"
+GO_VERSION="${GO_VERSION:-1.27}"
 
 runtime="${CONTAINER:-}"
 if [ -z "${runtime}" ]; then
@@ -35,10 +36,13 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 echo "Running Wayland tests in ${runtime} (golang:${GO_VERSION}) under headless sway..."
 
-exec "${runtime}" run --rm -v "${repo_root}":/src -w /src "golang:${GO_VERSION}" bash -c '
+exec "${runtime}" run --rm -e SWAY_SUITE="${SWAY_SUITE:-}" -v "${repo_root}":/src -w /src "golang:${GO_VERSION}" bash -c '
 	set -e
+	if [ -n "$SWAY_SUITE" ]; then
+		echo "deb http://deb.debian.org/debian $SWAY_SUITE main" > /etc/apt/sources.list.d/sway.list
+	fi
 	apt-get update -qq >/dev/null
-	apt-get install -y -qq sway libx11-dev wl-clipboard >/dev/null 2>&1
+	apt-get install -y -qq ${SWAY_SUITE:+-t "$SWAY_SUITE"} sway wl-clipboard >/dev/null 2>&1
 	export XDG_RUNTIME_DIR=/tmp/xdg
 	mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 	export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
