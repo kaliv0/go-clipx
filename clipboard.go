@@ -111,10 +111,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"image"
 	"image/png"
-	"os"
 	"sync"
 	"time"
 )
@@ -132,8 +130,6 @@ var (
 )
 
 var (
-	// activate only for running tests.
-	debug          = false
 	errUnavailable = ErrUnavailable
 	errUnsupported = ErrUnsupported
 )
@@ -280,8 +276,12 @@ func Init() error {
 //
 // On X11 and Wayland, Read fails with ErrUnavailable if nothing arrives for 2
 // seconds, or if the content is not complete after 10 seconds or at the deadline
-// of ctx. Both limits are provisional and may change. It never returns partial
-// content. If ctx is canceled while Read runs, it returns context.Canceled.
+// of ctx. Both limits are provisional and may change. If ctx is canceled while
+// Read runs, it returns context.Canceled.
+//
+// On native Wayland, possibly also through XWayland, if the app that owns the
+// clipboard exits or closes its end early, Read returns only the part it sent,
+// or ErrNoData if it sent nothing.
 //
 // Pass FromPrimary to read the primary selection instead of the clipboard.
 func Read(ctx context.Context, t Format, opts ...Option) ([]byte, error) {
@@ -294,9 +294,6 @@ func Read(ctx context.Context, t Format, opts ...Option) ([]byte, error) {
 
 	buf, err := read(ctx, newConfig(opts).sel, t)
 	if err != nil {
-		if debug {
-			fmt.Fprintf(os.Stderr, "read clipboard err: %v\n", err)
-		}
 		return nil, err
 	}
 	if buf == nil {
@@ -326,6 +323,9 @@ func Read(ctx context.Context, t Format, opts ...Option) ([]byte, error) {
 // encoding is converted if the program has imported its decoder (for example
 // _ "image/jpeg" or _ "golang.org/x/image/webp"); anything else is stored
 // unchanged.
+//
+// Do not change buf after the call, as on X11 and Wayland pastes may be served
+// from it.
 //
 // On X11 and Wayland, if ctx ends while Write runs, or the X server or the
 // compositor does not answer in time (see Read), Write fails and the clipboard
@@ -362,7 +362,8 @@ func (i Item) apply(c *config) { c.items = append(c.items, i) }
 // first occurrence, so earlier stays stronger — as do two formats that name the
 // same native clipboard type, such as FmtImage and Register("image/png") on the
 // platforms where both mean the system's PNG type. Items in FmtImage are
-// normalized to PNG exactly as Write normalizes its argument.
+// normalized to PNG exactly as Write normalizes its argument. As with Write, do
+// not change the bytes after the call.
 //
 // A Format passed to WriteAll is ignored — it names a format with no bytes
 // attached. Pass Items, or use Write for a single format.
@@ -394,9 +395,6 @@ func WriteAll(ctx context.Context, opts ...Option) (<-chan struct{}, error) {
 
 	changed, err := writeAll(ctx, c.sel, items)
 	if err != nil {
-		if debug {
-			fmt.Fprintf(os.Stderr, "write to clipboard err: %v\n", err)
-		}
 		return nil, err
 	}
 	return changed, nil
@@ -523,6 +521,10 @@ const watchInterval = 250 * time.Millisecond
 // over its copy, Watch connects again about once a second. Content copied in the
 // meantime is reported once it can be read, unless it is the same as the last
 // one. If the first connection fails, the channel is closed at once.
+//
+// On native Wayland, possibly also through XWayland, if the app that owns the
+// clipboard exits or closes its end early, Watch reports only the part it sent,
+// or nothing if it sent nothing.
 //
 // Pass FromPrimary to watch the primary selection instead of the clipboard.
 func Watch(ctx context.Context, opts ...Option) <-chan Data {

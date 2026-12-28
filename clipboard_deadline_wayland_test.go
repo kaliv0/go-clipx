@@ -13,7 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	rtdebug "runtime/debug"
+	"runtime/debug"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ type fakeWayland struct {
 	syncs    int                 // sync requests answered per connection
 	delay    time.Duration       // before each of these answers
 	beforeOK func(w *wlConn, source uint32)
+	fail     func(w *wlConn) // runs instead of the second of these answers
 
 	silent atomic.Int32  // if set, the first sync per connection without an answer
 	refuse atomic.Bool   // drops new connections at once
@@ -107,7 +109,9 @@ func (f *fakeWayland) serve(w *wlConn) {
 				f.beforeOK(w, source)
 			}
 			silent := int(f.silent.Load())
-			if syncs++; syncs <= f.syncs && (silent == 0 || syncs < silent) {
+			if syncs++; syncs == 2 && f.fail != nil {
+				f.fail(w)
+			} else if syncs <= f.syncs && (silent == 0 || syncs < silent) {
 				time.Sleep(f.delay)
 				w.request(binary.LittleEndian.Uint32(body), 0, u32s(0))
 			}
@@ -274,6 +278,81 @@ func TestFakeWaylandCancelSilentCompositor(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+func TestFakeWaylandConnectionErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fail  func(*wlConn) // no socket at all if nil
+		cause string
+	}{
+		"no socket": {nil, "no such file or directory"},
+		"dropped":   {func(w *wlConn) { w.c.Close() }, "EOF"},
+		"protocol error": {func(w *wlConn) {
+			w.request(wlDisplayID, 0, append(u32s(1, 7), wlEncodeString("bad request")...))
+		}, "protocol error (code 7): bad request"},
+		"message size": {func(w *wlConn) { w.c.Write(u32s(wlDisplayID, 0)) }, "invalid message size 0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			(&fakeWayland{fail: tc.fail}).start(t)
+			if tc.fail == nil {
+				t.Setenv("WAYLAND_DISPLAY", filepath.Join(t.TempDir(), "missing"))
+			}
+			for call, run := range ioCalls {
+				within(t, 3*time.Second, call, func() {
+					err := run(context.Background())
+					if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), tc.cause) {
+						t.Errorf("%s = %v, want ErrUnavailable with %q", call, err, tc.cause)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestFakeWaylandReadNothingSent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		before func(*wlConn) // runs before the pipe is closed
+		want   error
+	}{
+		"connection works": {func(*wlConn) {}, ErrNoData},
+		"dropped":          {func(w *wlConn) { w.c.Close() }, ErrUnavailable},
+		"protocol error":   {func(w *wlConn) { w.request(wlDisplayID, 0, u32s(1, 7)) }, ErrUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeWayland{mimes: []string{"UTF8_STRING"}}
+			f.receive = func(p *os.File) {
+				tc.before((<-f.devices).w)
+				p.Close()
+			}
+			f.start(t)
+			within(t, 3*time.Second, "Read", func() {
+				if b, err := Read(context.Background(), FmtText); b != nil || !errors.Is(err, tc.want) {
+					t.Errorf("Read = (%q, %v), want (nil, %v)", b, err, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestFakeWaylandUnsupportedPrimary(t *testing.T) {
+	(&fakeWayland{manager: "zwlr_data_control_manager_v1"}).start(t)
+	ctx := context.Background()
+	_, readErr := Read(ctx, FmtText, FromPrimary())
+	_, writeErr := Write(ctx, FmtText, []byte("x"), FromPrimary())
+	_, sensitiveErr := Sensitive(ctx, FromPrimary())
+	for _, err := range []error{readErr, writeErr, sensitiveErr} {
+		if !errors.Is(err, ErrUnsupported) || errors.Is(err, ErrUnavailable) {
+			t.Errorf("got %v, want only ErrUnsupported", err)
+		}
+	}
+}
+
+func TestIOErrorCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := ioError(ctx, io.EOF); err != context.Canceled {
+		t.Errorf("ioError = %v, want context.Canceled", err)
 	}
 }
 
@@ -462,7 +541,7 @@ func TestFakeWaylandStuckPaste(t *testing.T) {
 			f := &fakeWayland{}
 			f.start(t)
 			// The garbage collector would close a forgotten connection.
-			defer rtdebug.SetGCPercent(rtdebug.SetGCPercent(-1))
+			defer debug.SetGCPercent(debug.SetGCPercent(-1))
 			fds, goroutines := openFds(t), runtime.NumGoroutine()
 
 			changed := writeBig(t)

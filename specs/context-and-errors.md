@@ -10,7 +10,7 @@
 ## 1. Three problems, one shape
 
 **Errors are swallowed.** `Read` returns `nil` for every kind of failure. There
-is an unexported `debug` flag in this package whose entire purpose is to print
+was an unexported `debug` flag in this package whose entire purpose was to print
 those errors to stderr, which is an admission that callers need them and cannot
 have them. A caller cannot tell "the clipboard holds no image" from "there is no
 X server".

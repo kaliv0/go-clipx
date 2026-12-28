@@ -79,7 +79,7 @@ case errors.Is(err, clipx.ErrUnsupported): // this platform cannot do that
 }
 ```
 
-Every call checks `ctx` before it starts. On Linux a running read or write also stops at the deadline of `ctx`, after 2 seconds without an answer or new data, or after 10 seconds in total. It then returns `ErrUnavailable`, never partial data. Canceling `ctx` during a call returns `context.Canceled`. `Formats` returns an empty list in these cases. Calls run one at a time, and these limits and `ctx` do not cover the wait for another call.
+Every call checks `ctx` before it starts. On Linux a running read or write also stops at the deadline of `ctx`, after 2 seconds without an answer or new data, or after 10 seconds in total. It then returns `ErrUnavailable`, never partial data. Canceling `ctx` during a call returns `context.Canceled`. `Formats` returns an empty list in these cases. Calls run one at a time, and these limits and `ctx` do not cover the wait for another call. On native Wayland, possibly also through XWayland, if the app that owns the clipboard exits or closes its end early, `Read` returns only the part it sent, or `ErrNoData` if it sent nothing.
 
 `Init` has no `ctx`. On Linux it waits up to 10 seconds each for Wayland and X11 to answer, as they may still be starting. If one does not accept connections yet, `Init` does not wait for it.
 

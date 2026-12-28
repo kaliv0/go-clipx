@@ -261,14 +261,16 @@ func sensitive(ctx context.Context, sel selection) (bool, error) {
 	return secret, ioError(ctx, err)
 }
 
-// ioError maps an i/o timeout and errUnavailable, which X11 returns for it, to
-// context.Canceled if ctx was canceled, and to errUnavailable otherwise.
+// ioError maps every error except errUnsupported to context.Canceled if ctx was
+// canceled, and to errUnavailable otherwise, with the cause unless it is a timeout.
 func ioError(ctx context.Context, err error) error {
-	if !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, errUnavailable) {
+	switch {
+	case err == nil, errors.Is(err, errUnsupported):
 		return err
-	}
-	if errors.Is(ctx.Err(), context.Canceled) {
+	case errors.Is(ctx.Err(), context.Canceled):
 		return ctx.Err()
+	case errors.Is(err, os.ErrDeadlineExceeded), errors.Is(err, errUnavailable):
+		return errUnavailable
 	}
-	return errUnavailable
+	return fmt.Errorf("%w: %w", errUnavailable, err)
 }

@@ -490,6 +490,15 @@ func wlReadSelection(ctx context.Context, sel selection, mimes []string) ([]byte
 		return nil, err
 	}
 	if len(data) == 0 {
+		// A lost connection also closes the pipe, so check that it still works.
+		w.limit.progress()
+		sync3, err := w.sync()
+		if err != nil {
+			return nil, err
+		}
+		if _, _, err := (&wlWatcher{w: w, offers: offers}).next(sync3); err != nil {
+			return nil, err
+		}
 		return nil, nil // normalize empty to nil, matching the X11 backend
 	}
 	return data, nil
