@@ -174,13 +174,16 @@ initialize():
 - **`Write`** — own `CLIPBOARD`, then run the selection-serving event loop in a
   goroutine until `SelectionClear`, answering `TARGETS` and the data target via
   `ChangeProperty`+`SendEvent`. Close the returned channel on `SelectionClear`
-  (the documented "owner serves until overwritten" contract). This replaces the
+  (the documented "owner serves until overwritten" contract). *(Since INCR was
+  added, the channel gets its value then and is closed once running transfers are
+  finished.)* This replaces the
   `cgo.NewHandle`/`syncStatus` bridge with a plain goroutine — simpler than the
   C path.
 - **`Read`** — `ConvertSelection` → wait for `SelectionNotify` → `GetProperty`
   → `DeleteProperty`. Same `UTF8_STRING` / `image/png` targets.
 - **`Watch`** — unchanged: the existing 1-second polling loop over `Read` (X11
   has no selection-change event; only Wayland's backend is event-driven).
+  *(Now every 250 ms.)*
 - **MIME/atoms** — identical to today: `FmtText`→`UTF8_STRING`,
   `FmtImage`→`image/png`.
 
@@ -205,7 +208,8 @@ Net effect: Linux compiles the **same pure-Go files** under `CGO_ENABLED=1` and
 - **BSD (#55).** The pure-Go X11 backend is OS-agnostic; a later change can widen
   the build tag to `(linux || freebsd || openbsd || netbsd) && !android` and
   retire `clipboard_bsd.c` too. Deliberately deferred to keep this PR scoped.
-- **PRIMARY selection (#67/#22)** and **INCR** (below) remain future work.
+- **PRIMARY selection (#67/#22)** and **INCR** (below) were left for later and are
+  implemented now.
 
 ## 9. Testing & CI
 
@@ -257,7 +261,8 @@ rule).
     `ChangeProperty`/`GetProperty` and does **not** implement INCR; very large
     images can exceed `maximum-request-length`. Option A **matches current
     behavior** (no regression) and documents INCR as a known limitation /
-    follow-up rather than silently changing semantics.
+    follow-up rather than silently changing semantics. *(Implemented in clipx
+    since, for reading and writing.)*
   - *Hollow CI* — addressed head-on by §9.
 - **Upside:** Linux joins Windows (and now macOS) as a Cgo-free backend;
   cross-compiling to Linux needs no C toolchain; under Option A the `libX11`
@@ -281,7 +286,7 @@ BSDs.
 - `clipboard_nocgo.go` build tag updated to exclude Linux/BSD; CGO=0 round-trip
   tests un-skipped in CI.
 - **INCR / PRIMARY remain unimplemented**, matching the old C behavior (no
-  regression) — still follow-ups (#67/#22).
+  regression) — still follow-ups (#67/#22). *(Both are implemented now.)*
 
 **Deviations from the design:**
 - **The codec became its own module.** The spec proposed an in-repo

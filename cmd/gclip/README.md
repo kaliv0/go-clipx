@@ -28,8 +28,8 @@ gclip -copy -f x.png            copy x.png as image data to clipboard
 ```
 
 If `-copy` is used, the command will exit when the data is no longer
-available from the clipboard. You can always send the command to the
-background using a shell `&` operator, for example:
+available from the clipboard and running pastes are finished. You can always
+send the command to the background using a shell `&` operator, for example:
 
 ```bash
 $ cat x.txt | gclip -copy &

@@ -82,7 +82,7 @@ the option entirely — which is strictly worse than a documented no-op.
 
 | Backend | Mechanism |
 |---|---|
-| X11, BSD | `serveSelection` counts answered data requests and returns once it has served enough, which closes the connection and drops selection ownership. The `changed` channel then fires as it does for any other loss of ownership. |
+| X11, BSD | `serveSelection` counts answered data requests and gives up selection ownership once it has served enough, by destroying its window. A large (INCR) transfer counts once, when it starts, and one that is still running is finished before the connection closes, unless it stalls. The `changed` channel gets its value and is closed once those transfers are done. |
 | Wayland | The source-serving loop counts `send` events and destroys the source, which clears the selection. |
 | Windows, macOS, iOS, Android, CGO-disabled | Ignored. |
 
@@ -122,19 +122,25 @@ the server to have processed everything sent before it. Reproduced and fixed
 against a real X server in the repository's own Docker image rather than through
 CI, after CI showed the same 5.00 s signature twice.
 
+Since large (INCR) transfers were added, the owner first gives up the selection,
+refuses requests that were already queued and finishes running transfers, so the
+`changed` channel fires only after the last paste is complete. When another
+writer takes the selection instead, the value comes at once and only the close
+waits for them.
+
 **Every reader consumes a serve, including this program.** That is obvious in
 hindsight and was not obvious in the tests: `TestLoopsDropsAfterServing`
 originally used `FmtText`, and this package's own polling watchers read that
-format once a second. A watcher left over from an earlier test — cancelled but
-not yet exited, which `TestWatchNoGoroutineLeakOnCancel` explicitly tolerates —
-ate the single serve before the test's own read, which then timed out against a
+format once a second (now every 250 ms). A watcher left over from an earlier
+test — cancelled but not yet exited, which `TestWatchNoGoroutineLeakOnCancel`
+explicitly tolerates — ate the single serve before the test's own read, which then timed out against a
 dying owner. It passed under CGO_ENABLED=1 and failed under CGO_ENABLED=0 purely
 on timing.
 
 The tests now use a private MIME type nothing else polls, and wait on the
 channel `Write` returns rather than polling for the drop — the channel fires
-exactly when the limit is reached and ownership is given up, so there is nothing
-to race. The godoc says the same thing to callers: a `Watch` running alongside a
+when the limit is reached, ownership is given up and the last paste is done, so
+there is nothing to race. The godoc says the same thing to callers: a `Watch` running alongside a
 `Loops(1)` write will usually be the one that consumes it.
 
 One cleanup fell out: `write` on the darwin, Windows, X11 and Wayland backends

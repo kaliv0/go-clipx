@@ -100,12 +100,13 @@ func cpy() error {
 		}
 	}
 
-	// Wait until clipboard content has been changed.
+	// Wait until clipboard content has been changed and running pastes are finished.
 	changed, err := clipx.Write(context.TODO(), t, b)
 	if err != nil {
 		return err
 	}
-	<-changed
+	for range changed {
+	}
 	return nil
 }
 

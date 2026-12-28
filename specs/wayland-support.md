@@ -102,7 +102,9 @@ The public API is unchanged; the Wayland backend implements the same
   `send(mime, fd)` by writing `buf` to `fd` and closing it. On the `cancelled`
   event (selection replaced) **close the returned channel** — this matches the
   existing X11 "owner serves until overwritten" semantics and the documented
-  channel contract exactly.
+  channel contract exactly. *(On X11 the close now also waits for running
+  transfers. Here a paste is served before the next event is read, so there is
+  nothing left to wait for.)*
 - **`Read(fmt) []byte`** — from the device's current `selection` offer:
   `pipe()` → `offer.receive(mime, w)` → close `w` → roundtrip → read `r` to EOF.
 - **`Watch(ctx, fmt) <-chan []byte`** — the device emits a `selection` event on
@@ -198,7 +200,10 @@ sway in CI against independent `wl-copy`/`wl-paste` clients.
   data-control manager is actually advertised (`wlAvailable`), falling back to
   X11/XWayland otherwise.
 - `Watch` is **event-driven** (selection events, no polling), with a baseline
-  capture matching the X11 contract.
+  capture matching the X11 contract. A lost connection is replaced about once a
+  second until `ctx` is done, and the last content carries over, so only new
+  content is reported. A failed read and the `finished` event of the device count
+  as a lost connection. If the first connection fails, the channel is closed.
 
 **Deviations / limitations:**
 - **Phase 6 (wlr fallback) folded into the wire core** rather than shipping as a

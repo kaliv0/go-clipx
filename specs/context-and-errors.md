@@ -83,9 +83,23 @@ format is not there, not that the clipboard is broken. Those sites return
 
 - **Every backend** checks the context before starting work, so a cancelled
   context fails immediately rather than doing I/O that is already unwanted.
-- **X11** applies the context's deadline to the wire read, capped by the existing
-  five-second ceiling. A caller that wants to wait 200 ms for a paste can now say
-  so; before, five seconds was the only answer.
+- **X11 and Wayland** apply the same limits to the whole operation: connecting,
+  the handshake and the transfer. A call gives up after 2 s without progress,
+  after 10 s in total, or at the caller's deadline if that is sooner. Running
+  into a limit gives `ErrUnavailable`, never partial data. Cancelling the context
+  ends the call at once with `context.Canceled`. All of this holds for writes
+  too, until `Write` returns; after that the context no longer matters.
+  - Progress is an answer to one of our requests or a piece of content. An
+    unrelated event is not, and neither are single messages of the Wayland
+    handshake. The wait for the first piece counts, so an app that still prepares
+    its content looks the same as one that hangs.
+  - `Init` keeps its answer, so its probes of Wayland and X11 have only the 10 s
+    total each. A server that is still starting may need more than 2 s.
+  - Both values are provisional and not based on measurements. They are
+    `ioIdleTimeout` and `ioTotalTimeout` in `clipboard_linux.go`. They replace a
+    total of five seconds, which cut off slow but steady transfers.
+  - A write on X11 that serves pastes has no such limit. Only an X server that
+    does not take the next 16 kB for 5 s (`x11StallTimeout`) ends it.
 - **The rest** are effectively immediate (a pasteboard call, a clipboard-store
   call), so the entry check is the whole of it. Promising more would be a lie.
 
@@ -117,7 +131,7 @@ package exercises the new signatures. Beyond that:
   returns `ErrNoData` rather than a bare nil, which is the wart being fixed.
 - `TestReadHonorsContext` — an already-cancelled context fails without doing the
   work, and an X11 read with a short deadline returns near that deadline rather
-  than at the five-second ceiling.
+  than at the package limit.
 - `TestErrorsAreDistinguishable` — the sentinels are `errors.Is`-comparable and
   do not collapse into each other.
 
@@ -125,7 +139,10 @@ package exercises the new signatures. Beyond that:
 
 Implemented as designed across all seven backends and every call site.
 
-The deadline test is a unit test on `x11Deadline`, not an end-to-end read, and
+*(Later: clipx has fake X servers and compositors in its tests, and
+`clipboard_limits_internal_test.go` tests all limits end to end.)*
+
+The deadline test is a unit test on `ioDeadline`, not an end-to-end read, and
 deliberately so: the first attempt at an end-to-end version passed in 0.00s and
 would have passed with the context ignored entirely. Every reachable read returns
 promptly for a reason of its own — an unowned selection short-circuits (#168), and

@@ -16,8 +16,8 @@ package clipx
 // (the seat and the data-control manager).
 
 import (
-	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // wlDisplayID is the well-known object id of the wl_display singleton; every
@@ -73,10 +74,12 @@ type wlConn struct {
 	// primary reports whether the bound data-control manager carries the
 	// primary selection (see dataControlBind).
 	primary bool
+	limit   *ioLimit // from the ctx it was opened with, until it is cleared
 }
 
 // wlConnect dials the Wayland display socket.
-func wlConnect() (*wlConn, error) {
+// I/O on it fails once deadline has passed, after idle without progress or when ctx is done.
+func wlConnect(ctx context.Context, idle time.Duration, deadline time.Time) (*wlConn, error) {
 	p := waylandSocketPath()
 	if p == "" {
 		return nil, errUnavailable
@@ -85,11 +88,21 @@ func wlConnect() (*wlConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	limit := newIOLimit(ctx, idle, deadline)
+	limit.attach(c.SetDeadline)
 	// Object ids 1.. are allocated by the client; 1 is wl_display.
-	return &wlConn{c: c, nextID: wlDisplayID + 1}, nil
+	return &wlConn{c: c, nextID: wlDisplayID + 1, limit: limit}, nil
 }
 
-func (w *wlConn) Close() error { return w.c.Close() }
+// Close also closes unclaimed fds, as the requestor at the other end waits for EOF.
+func (w *wlConn) Close() error {
+	w.limit.stop()
+	for _, fd := range w.fds {
+		syscall.Close(fd)
+	}
+	w.fds = nil
+	return w.c.Close()
+}
 
 // newID allocates a fresh client-side object id.
 func (w *wlConn) newID() uint32 {
@@ -196,7 +209,8 @@ func wlString(body []byte, off int) (string, int, error) {
 // returns them keyed by interface name. It uses a wl_display.sync barrier to
 // know when all globals have been delivered.
 func wlListGlobals() (map[string]wlGlobal, error) {
-	w, err := wlConnect()
+	ctx := context.Background()
+	w, err := wlConnect(ctx, ioTotalTimeout, ioDeadline(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -291,6 +305,8 @@ const (
 	// device events
 	devEvtDataOffer = 0
 	devEvtSelection = 1
+	// finished means that the device is dead, in both protocols.
+	devEvtFinished = 2
 	// primary_selection is the selection event's sibling, differing only by
 	// opcode — which is why the event loops must dispatch on the exact opcode
 	// for the selection they were asked for, or they hand back the other
@@ -402,22 +418,23 @@ func (w *wlConn) requestFd(objID uint32, opcode uint16, payload []byte, fd int) 
 }
 
 // wlRead reads the current clipboard selection for the given format.
-func wlRead(sel selection, t Format) ([]byte, error) {
+func wlRead(ctx context.Context, sel selection, t Format) ([]byte, error) {
 	// Wayland advertises selections by MIME type, so a format's MIME string is
 	// offered and requested verbatim.
 	mimes, ok := wlMIMEsFor(t)
 	if !ok {
 		return nil, errUnsupported
 	}
-	return wlReadSelection(sel, mimes)
+	return wlReadSelection(ctx, sel, mimes)
 }
 
 // wlReadSelection connects to the compositor and reads the regular clipboard
 // selection, returning the bytes for the first of mimes the current offer
 // provides. It returns (nil, nil) if the clipboard is empty or holds none of
 // the requested types.
-func wlReadSelection(sel selection, mimes []string) ([]byte, error) {
-	w, _, deviceID, err := wlConnectDevice()
+func wlReadSelection(ctx context.Context, sel selection, mimes []string) ([]byte, error) {
+	deadline := ioDeadline(ctx)
+	w, _, deviceID, err := wlConnectDevice(ctx, deadline)
 	if err != nil {
 		return nil, err
 	}
@@ -467,7 +484,7 @@ func wlReadSelection(sel selection, mimes []string) ([]byte, error) {
 	if chosen == "" {
 		return nil, nil // none of the requested formats are available
 	}
-	data, err := wlReceiveOffer(w, current, chosen)
+	data, err := wlReceiveOffer(ctx, w, current, chosen, deadline)
 	if err != nil {
 		return nil, err
 	}
@@ -480,8 +497,8 @@ func wlReadSelection(sel selection, mimes []string) ([]byte, error) {
 // wlSelectionMIMEs returns the MIME types advertised by the current clipboard
 // selection, or nil if the clipboard is empty. It mirrors wlReadSelection's
 // offer-collection but returns the type list instead of receiving data.
-func wlSelectionMIMEs(sel selection) ([]string, error) {
-	w, _, deviceID, err := wlConnectDevice()
+func wlSelectionMIMEs(ctx context.Context, sel selection) ([]string, error) {
+	w, _, deviceID, err := wlConnectDevice(ctx, ioDeadline(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -530,8 +547,8 @@ func wlSelectionMIMEs(sel selection) ([]string, error) {
 
 // wlEnumerateFormats maps the MIME types of the current selection to Format
 // tokens, registering custom types on demand.
-func wlEnumerateFormats(sel selection) []Format {
-	mimes, err := wlSelectionMIMEs(sel)
+func wlEnumerateFormats(ctx context.Context, sel selection) []Format {
+	mimes, err := wlSelectionMIMEs(ctx, sel)
 	if err != nil {
 		return nil
 	}
@@ -571,20 +588,23 @@ func wlFormatForMIME(m string) Format {
 
 // wlReceiveOffer requests data for mime from the given offer and reads it from
 // a pipe whose write end is handed to the compositor (SCM_RIGHTS).
-func wlReceiveOffer(w *wlConn, offerID uint32, mime string) ([]byte, error) {
+// It gives up at deadline, after ioIdleTimeout without data or when ctx is done,
+// as the owner may never close its end.
+func wlReceiveOffer(ctx context.Context, w *wlConn, offerID uint32, mime string, deadline time.Time) ([]byte, error) {
 	r, wp, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
+	defer r.Close()
 	if err := w.requestFd(offerID, offerOpcodeReceive, wlEncodeString(mime), int(wp.Fd())); err != nil {
-		r.Close()
 		wp.Close()
 		return nil, err
 	}
 	wp.Close() // close our copy so the reader observes EOF once the source is done
-	data, err := io.ReadAll(r)
-	r.Close()
-	return data, err
+	limit := newIOLimit(ctx, ioIdleTimeout, deadline)
+	defer limit.stop()
+	limit.attach(r.SetReadDeadline)
+	return io.ReadAll(progressReader{r, limit})
 }
 
 // pickMIME returns the first of want that appears in have, or "".
@@ -604,8 +624,8 @@ func pickMIME(want, have []string) string {
 // returns the open connection (the caller must Close it), the manager id, and
 // the device id. Server events from get_data_device are left unread for the
 // caller to process.
-func wlConnectDevice() (w *wlConn, managerID, deviceID uint32, err error) {
-	w, err = wlConnect()
+func wlConnectDevice(ctx context.Context, deadline time.Time) (w *wlConn, managerID, deviceID uint32, err error) {
+	w, err = wlConnect(ctx, ioIdleTimeout, deadline)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -680,6 +700,7 @@ func wlConnectDevice() (w *wlConn, managerID, deviceID uint32, err error) {
 		return nil, 0, 0, err
 	}
 	w.primary = primary
+	w.limit.progress()
 	return w, managerID, deviceID, nil
 }
 
@@ -691,8 +712,8 @@ func (w *wlConn) supportsPrimary() bool { return w.primary }
 // paste requests until ownership is lost. It returns a channel that is closed
 // when the selection is replaced (the source's cancelled event) or the
 // connection ends, matching the package Write contract.
-func wlWrite(sel selection, t Format, data []byte) (<-chan struct{}, error) {
-	return wlWriteAll(sel, []Item{{Format: t, Bytes: data}}, 0)
+func wlWrite(ctx context.Context, sel selection, t Format, data []byte) (<-chan struct{}, error) {
+	return wlWriteAll(ctx, sel, []Item{{Format: t, Bytes: data}}, 0)
 }
 
 // wlMIMEsFor returns the MIME types a format is advertised under. The built-ins
@@ -718,7 +739,7 @@ func wlMIMEsFor(t Format) ([]string, bool) {
 // serves whichever one a requestor names (#151). One source carries the whole
 // set, so the selection is replaced by all of them at once; a source per item
 // would instead have each set_selection cancel the last.
-func wlWriteAll(sel selection, items []Item, loops int) (<-chan struct{}, error) {
+func wlWriteAll(ctx context.Context, sel selection, items []Item, loops int) (<-chan struct{}, error) {
 	var mimes []string
 	// data maps each advertised MIME type to the bytes to serve for it. The
 	// first item claiming a type keeps it, matching the caller's ordering.
@@ -737,7 +758,7 @@ func wlWriteAll(sel selection, items []Item, loops int) (<-chan struct{}, error)
 		}
 	}
 
-	w, managerID, deviceID, err := wlConnectDevice()
+	w, managerID, deviceID, err := wlConnectDevice(ctx, ioDeadline(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -775,6 +796,8 @@ func wlWriteAll(sel selection, items []Item, loops int) (<-chan struct{}, error)
 		w.Close()
 		return nil, err
 	}
+	// Source events are left for the goroutine, as a slow requestor must not hold up Write.
+	var early []byte
 	for {
 		obj, op, body, err := w.readEvent()
 		if err != nil {
@@ -785,34 +808,21 @@ func wlWriteAll(sel selection, items []Item, loops int) (<-chan struct{}, error)
 			w.Close()
 			return nil, wlDisplayError(body)
 		}
-		// A send may already arrive before the sync barrier; serve it.
-		if obj == sourceID && op == srcEvtSend {
-			wlServeSend(w, body, data)
-			if loops > 0 {
-				loops--
-				if loops == 0 {
-					// Served enough: closing drops the source, which clears
-					// the selection (#22).
-					w.Close()
-					done := make(chan struct{}, 1)
-					done <- struct{}{}
-					close(done)
-					return done, nil
-				}
-			}
-		}
-		if obj == sourceID && op == srcEvtCancelled {
-			// Replaced immediately; deliver the overwrite signal and close.
-			w.Close()
-			done := make(chan struct{}, 1)
-			done <- struct{}{}
-			close(done)
-			return done, nil
+		if obj == sourceID {
+			early = binary.LittleEndian.AppendUint32(early, obj)
+			early = binary.LittleEndian.AppendUint32(early, uint32(8+len(body))<<16|uint32(op))
+			early = append(early, body...)
 		}
 		if obj == confirm && op == 0 {
 			break
 		}
 	}
+	// Ownership lasts until someone else copies, so ctx and deadline end here.
+	if err := w.limit.clear(); err != nil {
+		w.Close()
+		return nil, err
+	}
+	w.rbuf = append(early, w.rbuf...)
 
 	// The channel receives one signal then closes when ownership is lost,
 	// matching the package Write contract.
@@ -870,131 +880,211 @@ func wlServeSend(w *wlConn, body []byte, data map[string][]byte) {
 	f.Close()
 }
 
+// wlReconnectInterval is the wait before each attempt to replace a lost
+// connection. It is a var only for tests.
+var wlReconnectInterval = time.Second
+
+// wlWatcher is one connection of wlWatch.
+type wlWatcher struct {
+	w        *wlConn
+	deviceID uint32
+	wantEvt  uint16
+	format   Format
+	mimes    []string
+	offers   map[uint32][]string // MIME types of each announced offer
+	unread   bool                // reading the content present at the start failed
+}
+
+// wlContent identifies content without keeping it, as it may be a password.
+type wlContent struct {
+	sum       [sha256.Size]byte
+	sensitive bool
+}
+
+func wlContentOf(d Data) wlContent { return wlContent{sha256.Sum256(d.Bytes), d.Sensitive} }
+
+// wlStartWatch connects and returns the watcher with the current content, which
+// has no bytes if there is none in this format.
+func wlStartWatch(ctx context.Context, sel selection, t Format, mimes []string) (_ *wlWatcher, _ Data, err error) {
+	deadline := ioDeadline(ctx)
+	w, _, deviceID, err := wlConnectDevice(ctx, deadline)
+	if err != nil {
+		return nil, Data{}, err
+	}
+	defer func() {
+		if err != nil {
+			w.Close()
+		}
+	}()
+	if sel == selPrimary && !w.supportsPrimary() {
+		return nil, Data{}, errUnsupported
+	}
+	s := &wlWatcher{w, deviceID, wlSelectionEvt(sel), t, mimes, make(map[uint32][]string), false}
+
+	// Capture the current selection synchronously as the baseline (mirrors the
+	// X11 watch reading the current value before returning), so a write that
+	// happens right after Watch returns is reported rather than swallowed.
+	var current uint32
+	sync1, err := w.sync()
+	if err != nil {
+		return nil, Data{}, err
+	}
+	for {
+		offerID, synced, err := s.next(sync1)
+		if err != nil {
+			return nil, Data{}, err
+		}
+		if synced {
+			break
+		}
+		current = offerID
+	}
+	d, err := s.fetch(ctx, current, deadline)
+	s.unread = err != nil
+	// The wait for the next copy has no limit, so the deadline ends here.
+	if err := w.limit.clear(); err != nil {
+		return nil, Data{}, err
+	}
+	// Closing the connection when ctx is done unblocks readEvent.
+	w.limit.stop = context.AfterFunc(ctx, func() { w.c.Close() })
+	return s, d, nil
+}
+
+// next reads events until one announces a new selection, and returns its offer
+// (0 if cleared), or until the callback is done.
+func (s *wlWatcher) next(callback uint32) (offerID uint32, synced bool, err error) {
+	for {
+		obj, op, body, err := s.w.readEvent()
+		if err != nil {
+			return 0, false, err
+		}
+		switch {
+		case obj == wlDisplayID && op == 0:
+			return 0, false, wlDisplayError(body)
+		case obj == callback && op == 0:
+			return 0, true, nil
+		case obj == s.deviceID && op == devEvtFinished:
+			return 0, false, errUnavailable
+		case obj == s.deviceID && op == devEvtDataOffer && len(body) >= 4:
+			s.offers[binary.LittleEndian.Uint32(body[0:])] = nil
+		case obj == s.deviceID && op == s.wantEvt && len(body) >= 4:
+			return binary.LittleEndian.Uint32(body[0:]), false, nil
+		case op == offerEvtOffer:
+			if _, isOffer := s.offers[obj]; isOffer {
+				if mime, _, err := wlString(body, 0); err == nil {
+					s.offers[obj] = append(s.offers[obj], mime)
+				}
+			}
+		}
+	}
+}
+
+// fetch resolves the data for a selection event: it forgets stale offers,
+// then reads the current selection's bytes (nil if empty or unsupported).
+func (s *wlWatcher) fetch(ctx context.Context, offerID uint32, deadline time.Time) (Data, error) {
+	for id := range s.offers {
+		if id != offerID {
+			s.w.request(id, offerOpcodeDestroy, nil)
+			delete(s.offers, id)
+		}
+	}
+	if offerID == 0 {
+		return Data{}, nil
+	}
+	offered := s.offers[offerID]
+	chosen := pickMIME(s.mimes, offered)
+	if chosen == "" {
+		return Data{}, nil
+	}
+	b, err := wlReceiveOffer(ctx, s.w, offerID, chosen, deadline)
+	if err != nil || len(b) == 0 {
+		return Data{}, err
+	}
+	return Data{Format: s.format, Bytes: b, Sensitive: containsAny(offered, x11SensitiveTarget)}, nil
+}
+
+// wlRestartWatch replaces a lost connection and reads the current content. It
+// returns nil once ctx is done.
+func wlRestartWatch(ctx context.Context, sel selection, t Format, mimes []string) (*wlWatcher, Data) {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, Data{}
+		case <-time.After(wlReconnectInterval):
+		}
+		s, d, err := wlStartWatch(ctx, sel, t, mimes)
+		if err != nil {
+			continue
+		}
+		if !s.unread {
+			return s, d
+		}
+		s.w.Close()
+	}
+}
+
 // wlWatch watches the clipboard for changes of the given format and delivers
 // each new value on the returned channel until ctx is cancelled (then the
 // channel is closed). The data-control device reports a selection event on
 // every change, so this is event-driven rather than polled.
-func wlWatch(ctx context.Context, sel selection, t Format) <-chan []byte {
-	recv := make(chan []byte, 1)
+// Only a failure of the first connection ends the watch. A later one is replaced
+// when it is lost or a read on it fails, as a new one announces the content again.
+func wlWatch(ctx context.Context, sel selection, t Format) <-chan Data {
+	recv := make(chan Data, 1)
 	mimes, ok := wlMIMEsFor(t)
 	if !ok {
 		close(recv)
 		return recv
 	}
-
-	w, _, deviceID, err := wlConnectDevice()
+	s, d, err := wlStartWatch(ctx, sel, t, mimes)
 	if err != nil {
 		close(recv)
 		return recv
 	}
 
-	if sel == selPrimary && !w.supportsPrimary() {
-		w.Close()
-		close(recv)
-		return recv
-	}
-	wantEvt := wlSelectionEvt(sel)
-
-	offers := make(map[uint32][]string)
-	// fetch resolves the data for a selection event: it forgets stale offers,
-	// then reads the current selection's bytes (nil if empty or unsupported).
-	fetch := func(offerID uint32) []byte {
-		for id := range offers {
-			if id != offerID {
-				w.request(id, offerOpcodeDestroy, nil)
-				delete(offers, id)
-			}
-		}
-		if offerID == 0 {
-			return nil
-		}
-		chosen := pickMIME(mimes, offers[offerID])
-		if chosen == "" {
-			return nil
-		}
-		d, err := wlReceiveOffer(w, offerID, chosen)
-		if err != nil || len(d) == 0 {
-			return nil
-		}
-		return d
-	}
-
-	// Capture the current selection synchronously as the baseline (mirrors the
-	// X11 watch reading the current value before returning), so a write that
-	// happens right after Watch returns is reported rather than swallowed.
-	var last []byte
-	sync1, err := w.sync()
-	if err != nil {
-		w.Close()
-		close(recv)
-		return recv
-	}
-baseline:
-	for {
-		obj, op, body, err := w.readEvent()
-		if err != nil {
-			w.Close()
-			close(recv)
-			return recv
-		}
-		switch {
-		case obj == wlDisplayID && op == 0:
-			w.Close()
-			close(recv)
-			return recv
-		case obj == sync1 && op == 0:
-			break baseline
-		case obj == deviceID && op == devEvtDataOffer && len(body) >= 4:
-			offers[binary.LittleEndian.Uint32(body[0:])] = nil
-		case obj == deviceID && op == wantEvt && len(body) >= 4:
-			last = fetch(binary.LittleEndian.Uint32(body[0:]))
-		case op == offerEvtOffer:
-			if _, isOffer := offers[obj]; isOffer {
-				if mime, _, err := wlString(body, 0); err == nil {
-					offers[obj] = append(offers[obj], mime)
-				}
-			}
-		}
-	}
-
+	last := wlContentOf(d) // no bytes after the clipboard was cleared
+	seen := last           // stays, as a dying compositor clears the clipboard first
+	unread := s.unread
 	go func() {
 		defer close(recv)
-		defer w.Close()
-		// Closing the connection when ctx is done unblocks readEvent.
-		go func() {
-			<-ctx.Done()
-			w.Close()
+		defer func() {
+			if s != nil {
+				s.w.Close()
+			}
 		}()
 		for {
-			obj, op, body, err := w.readEvent()
-			if err != nil {
-				return
+			offerID, _, err := s.next(0) // no event comes from object 0
+			var d Data
+			if err == nil {
+				unread = false // from here on the content is new
+				d, err = s.fetch(ctx, offerID, ioDeadline(ctx))
 			}
-			switch {
-			case obj == wlDisplayID && op == 0:
-				return
-			case obj == deviceID && op == devEvtDataOffer && len(body) >= 4:
-				offers[binary.LittleEndian.Uint32(body[0:])] = nil
-			case obj == deviceID && op == wantEvt && len(body) >= 4:
-				data := fetch(binary.LittleEndian.Uint32(body[0:]))
-				if bytes.Equal(data, last) {
-					continue
-				}
-				last = data
-				if data == nil {
-					continue // cleared or unsupported format; nothing to deliver
-				}
-				select {
-				case recv <- data:
-				case <-ctx.Done():
+			if err != nil {
+				s.w.Close()
+				if s, d = wlRestartWatch(ctx, sel, t, mimes); s == nil {
 					return
 				}
-			case op == offerEvtOffer:
-				if _, isOffer := offers[obj]; isOffer {
-					if mime, _, err := wlString(body, 0); err == nil {
-						offers[obj] = append(offers[obj], mime)
-					}
+				if unread {
+					seen, unread = wlContentOf(d), false
 				}
+				last = seen
+				if d.Bytes == nil {
+					continue // empty for now, the old content may still be restored
+				}
+			}
+			content := wlContentOf(d)
+			if content == last {
+				continue
+			}
+			last = content
+			if d.Bytes == nil {
+				continue // cleared or unsupported format; nothing to deliver
+			}
+			seen = content
+			select {
+			case recv <- d:
+			case <-ctx.Done():
+				return
 			}
 		}
 	}()

@@ -25,8 +25,15 @@ package could not tell a password from any other text.
 
 - `Sensitive(ctx, opts...) (bool, error)` asks about the current content.
 - `Data.Sensitive` carries the same answer on each value from `Watch`, which
-  is how a syncing tool sees copies. It is checked once the change is seen,
-  so a copy replaced in the same instant may be judged by its successor.
+  is how a syncing tool sees copies. On X11 and macOS it is checked once the
+  change is seen, and "not sensitive" counts only if the content is still the
+  same afterwards: X11 reads it again, macOS compares the change count. A copy
+  that is replaced or gone by then is marked as sensitive. On Wayland it comes
+  from the MIME types of the same offer as the data, without a second query.
+- `Watch` fails safe: on X11 a failed check is retried twice, each limited to 1
+  second, and then the copy is delivered with `Sensitive` set to true. The check
+  on macOS does not fail. An owner that refuses to list its targets counts as
+  not sensitive.
 - Where no convention can be read — iOS, Android, the browser — `Sensitive`
   returns `ErrUnsupported`, not `false`: a caller must not take "cannot tell"
   as "safe to keep".

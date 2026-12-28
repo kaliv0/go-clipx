@@ -9,6 +9,7 @@
 package clipx
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"strings"
@@ -33,7 +34,7 @@ func TestWaylandFiles(t *testing.T) {
 	}
 
 	paths := []string{"/tmp/a file.txt", "/tmp/ünïcode.txt"}
-	if _, err := wlWriteAll(selClipboard, []Item{
+	if _, err := wlWriteAll(context.Background(), selClipboard, []Item{
 		{Format: FmtFiles, Bytes: uriListFromPaths(paths)},
 	}, 0); err != nil {
 		t.Fatalf("wlWriteAll: %v", err)

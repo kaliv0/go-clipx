@@ -303,7 +303,7 @@ func TestClipboardWatchMultiFormat(t *testing.T) {
 	changed := clipx.Watch(ctx)
 
 	// The clipboard holds only the most recently written format and the
-	// platform watchers poll once per second, so alternate the two formats
+	// platform watchers poll every 250 ms, so alternate the two formats
 	// on a tick slower than that poll interval. Writing both back-to-back
 	// would let the second clobber the first before any watcher observes it.
 	// As in TestClipboardWatch, wait for the writer to actually be done rather

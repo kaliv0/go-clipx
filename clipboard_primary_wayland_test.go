@@ -10,6 +10,7 @@ package clipx
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -36,10 +37,10 @@ func TestWaylandPrimarySelection(t *testing.T) {
 	onClipboard := []byte("copied with ctrl-c")
 	onPrimary := []byte("selected with the mouse")
 
-	if _, err := wlWriteAll(selClipboard, []Item{{Format: FmtText, Bytes: onClipboard}}, 0); err != nil {
+	if _, err := wlWriteAll(context.Background(), selClipboard, []Item{{Format: FmtText, Bytes: onClipboard}}, 0); err != nil {
 		t.Fatalf("wlWriteAll(clipboard): %v", err)
 	}
-	if _, err := wlWriteAll(selPrimary, []Item{{Format: FmtText, Bytes: onPrimary}}, 0); err != nil {
+	if _, err := wlWriteAll(context.Background(), selPrimary, []Item{{Format: FmtText, Bytes: onPrimary}}, 0); err != nil {
 		if errors.Is(err, errUnsupported) {
 			t.Skip("compositor's data-control manager predates the primary selection")
 		}
@@ -67,10 +68,10 @@ func TestWaylandPrimarySelection(t *testing.T) {
 	}
 
 	// And reading through the package agrees with the independent client.
-	if got, err := wlRead(selPrimary, FmtText); err != nil || !bytes.Equal(got, onPrimary) {
+	if got, err := wlRead(context.Background(), selPrimary, FmtText); err != nil || !bytes.Equal(got, onPrimary) {
 		t.Fatalf("wlRead(primary) = (%q, %v), want (%q, nil)", got, err, onPrimary)
 	}
-	if got, err := wlRead(selClipboard, FmtText); err != nil || !bytes.Equal(got, onClipboard) {
+	if got, err := wlRead(context.Background(), selClipboard, FmtText); err != nil || !bytes.Equal(got, onClipboard) {
 		t.Fatalf("wlRead(clipboard) = (%q, %v), want (%q, nil)", got, err, onClipboard)
 	}
 }

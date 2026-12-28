@@ -57,14 +57,15 @@ func main() {
 }
 ```
 
-On Linux the program that writes also serves the data, so it is gone when the program exits, unless a clipboard manager kept a copy. `Write` returns a channel that fires once, when something else replaces the data:
+On Linux the program that writes also serves the data, so it is gone when the program exits, unless a clipboard manager kept a copy. `Write` returns a channel that receives one value when something else replaces the data, and is closed when the pastes still running then are finished. A program that exits after a write should wait for the close, or it can cut off a large paste:
 
 ```go
 changed, err := clipx.Write(ctx, clipx.FmtText, []byte("text data"))
 if err != nil {
 	log.Fatal(err)
 }
-<-changed
+for range changed {
+}
 ```
 
 ## Errors
@@ -73,12 +74,16 @@ if err != nil {
 b, err := clipx.Read(ctx, clipx.FmtText)
 switch {
 case errors.Is(err, clipx.ErrNoData):      // nothing on the clipboard in this format
-case errors.Is(err, clipx.ErrUnavailable): // no clipboard to reach
+case errors.Is(err, clipx.ErrUnavailable): // no clipboard to reach, or no answer in time
 case errors.Is(err, clipx.ErrUnsupported): // this platform cannot do that
 }
 ```
 
-Every call checks `ctx` before it starts. On X11 a read also stops at the deadline of `ctx`, or after 5 seconds. A read on native Wayland does not follow the deadline yet.
+Every call checks `ctx` before it starts. On Linux a running read or write also stops at the deadline of `ctx`, after 2 seconds without an answer or new data, or after 10 seconds in total. It then returns `ErrUnavailable`, never partial data. Canceling `ctx` during a call returns `context.Canceled`. `Formats` returns an empty list in these cases. Calls run one at a time, and these limits and `ctx` do not cover the wait for another call.
+
+`Init` has no `ctx`. On Linux it waits up to 10 seconds each for Wayland and X11 to answer, as they may still be starting. If one does not accept connections yet, `Init` does not wait for it.
+
+The 2 and 10 seconds are provisional and may change.
 
 ## Formats
 
@@ -112,7 +117,7 @@ paths, err := clipx.ReadFiles(ctx)
 
 ## Watch
 
-`Watch` reports changes until `ctx` is canceled. Pass one or more formats, or none for text, images and files. Native Wayland reports changes as they happen. X11 and macOS are checked once a second.
+`Watch` reports changes until `ctx` is canceled. Pass one or more formats, or none for text, images and files. Native Wayland reports changes as they happen. X11 and macOS are checked every 250 milliseconds. Content that is already there when `Watch` starts is not reported.
 
 ```go
 for data := range clipx.Watch(ctx, clipx.FmtText) {
@@ -123,7 +128,10 @@ for data := range clipx.Watch(ctx, clipx.FmtText) {
 }
 ```
 
-`Sensitive(ctx)` answers the same question for the current content.
+- **When `Watch` cannot tell, `Sensitive` is true.** On X11 and macOS the check comes right after the read, and a copy that is replaced or gone by then is marked as sensitive. On X11 the check can also fail. It is retried twice, and then the copy is marked. On Wayland the answer comes with the copy itself.
+- **Apps that do not list their formats** count as not sensitive.
+- **`Sensitive(ctx)`** answers the same question for the current content. It does not retry, so treat an error as sensitive: `if secret, err := clipx.Sensitive(ctx); err != nil || secret`.
+- **A lost Wayland connection** does not end `Watch`. It connects again about once a second, and then reports content that differs from the last one. It does the same when an app does not hand over its copy. If the first connection fails, the channel is closed at once.
 
 ## Options
 

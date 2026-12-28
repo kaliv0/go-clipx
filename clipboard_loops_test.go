@@ -34,8 +34,8 @@ func loopsReady(t *testing.T) {
 }
 
 // loopsFormat is a private format for the serve-limit tests. It must not be one
-// this package's own watchers poll: a Watch on FmtText reads the clipboard once
-// a second, and every read consumes a serve, so a watcher still winding down
+// this package's own watchers poll: a Watch on FmtText reads the clipboard every
+// 250 ms, and every read consumes a serve, so a watcher still winding down
 // from an earlier test can eat the one serve under test before the test does.
 // That is what made this flaky under CGO_ENABLED=0 — the timing shifted enough
 // for a cancelled-but-not-yet-exited watcher to get there first.

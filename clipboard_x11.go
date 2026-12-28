@@ -16,31 +16,29 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	x11wire "golang.design/x/x11"
 )
 
-// x11Deadline is when a read should give up: the caller's deadline when it has
-// one and it is sooner, and the package ceiling otherwise. A caller that only
-// wants to wait 200ms for a paste can now say so; before, x11ReadTimeout was the
-// only answer available.
-func x11Deadline(ctx context.Context) time.Time {
-	ceiling := time.Now().Add(x11ReadTimeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(ceiling) {
-		return d
-	}
-	return ceiling
-}
+// x11StallTimeout is how long a requestor may take between two chunks of a
+// large (INCR) transfer before it is dropped, and the X server to take the next
+// piece of what a write serves. It is a var only for tests.
+var x11StallTimeout = 5 * time.Second
 
-// x11ReadTimeout bounds a single Read so a missing SelectionNotify (e.g. an
-// owner that never answers) surfaces as an error instead of hanging.
-const x11ReadTimeout = 5 * time.Second
+// errX11Request means the server refused one request, the connection still works.
+var errX11Request = fmt.Errorf("%w: X11 request failed", errUnavailable)
 
 // x11conn is a live connection to the X server.
 type x11conn struct {
@@ -50,52 +48,146 @@ type x11conn struct {
 	root  uint32
 	win   uint32
 	atoms map[string]uint32
+	limit *ioLimit
 	seq   uint16 // last request sequence number sent (server counts from 1)
+
+	maxData int              // most property bytes that fit in one ChangeProperty
+	pending []x11wire.Packet // events that arrived while waiting for a reply
+
+	// Used only by the goroutine serving a write.
+	stall     time.Duration
+	transfers map[x11Property]*x11Transfer
+}
+
+// x11Property is one property of one window.
+type x11Property struct{ window, atom uint32 }
+
+// x11Transfer is a running INCR transfer to a requestor.
+type x11Transfer struct {
+	target   uint32
+	rest     []byte // not sent yet
+	deadline time.Time
+
+	last    uint16 // sequence number of the latest write to the property
+	seen    bool   // the event for the latest write has arrived
+	started bool   // the event for the first write has arrived
 }
 
 // send writes a request and returns the sequence number the server assigns it,
 // so a later reply can be matched by sequence.
+//
+// While pastes are served, each piece of a request gets its own time limit, so
+// that a slow connection works and a server that stopped reading does not block.
 func (x *x11conn) send(req []byte) (uint16, error) {
-	if _, err := x.c.Write(req); err != nil {
-		return 0, err
+	for piece := range slices.Chunk(req, 16<<10) {
+		if x.stall > 0 {
+			x.c.SetWriteDeadline(time.Now().Add(x.stall))
+		}
+		if _, err := x.c.Write(piece); err != nil {
+			x.c.Close() // the server may have got half a request
+			return 0, err
+		}
 	}
 	x.seq++
 	return x.seq, nil
 }
 
-// reply reads packets until it returns the reply matching seq. Events and
-// packets for other sequence numbers are discarded; in particular, asynchronous
-// X11 errors caused by earlier fire-and-forget requests (e.g. a requestor
-// window that has gone away) are dropped rather than mistaken for this reply —
-// the same reason a protocol error cannot crash the process (#61). An error
-// whose sequence matches seq means this request itself failed.
+// reply reads packets until it returns the reply matching seq. Events are kept
+// for nextEvent. Packets for other sequence numbers are discarded; in
+// particular, asynchronous X11 errors caused by earlier fire-and-forget
+// requests (e.g. a requestor window that has gone away) are dropped rather than
+// mistaken for this reply — the same reason a protocol error cannot crash the
+// process (#61). An error whose sequence matches seq means this request itself
+// failed. Only the reply itself counts as progress, piece by piece.
 func (x *x11conn) reply(seq uint16) (x11wire.Packet, error) {
 	for {
-		p, err := x11wire.ReadPacket(x.r)
+		hdr, err := x.r.Peek(32)
 		if err != nil {
 			return x11wire.Packet{}, err
 		}
-		if p.IsEvent() || p.Sequence() != seq {
+		var r io.Reader = x.r
+		if hdr[0] <= 1 && binary.LittleEndian.Uint16(hdr[2:]) == seq { // an error or a reply
+			r = progressReader{r, x.limit}
+		}
+		p, err := x11wire.ReadPacket(r)
+		if err != nil {
+			return x11wire.Packet{}, err
+		}
+		if p.IsEvent() {
+			x.pending = append(x.pending, p)
+			continue
+		}
+		if p.Sequence() != seq {
 			continue
 		}
 		if p.IsError() {
-			return x11wire.Packet{}, errUnavailable
+			return x11wire.Packet{}, errX11Request
 		}
 		return p, nil
 	}
 }
 
+// nextEvent returns the next event, first those that reply came across. X11
+// errors are dropped, as in x11wire.NextEvent.
+func (x *x11conn) nextEvent() (x11wire.Packet, error) {
+	if len(x.pending) > 0 {
+		p := x.pending[0]
+		x.pending = x.pending[1:]
+		return p, nil
+	}
+	for {
+		// Peek leaves a half-received packet in the buffer when the deadline passes.
+		if _, err := x.r.Peek(32); err != nil {
+			return x11wire.Packet{}, err
+		}
+		p, err := x11wire.ReadPacket(x.r)
+		if err != nil || p.IsEvent() {
+			return p, err
+		}
+	}
+}
+
+// Wire helpers missing from golang.design/x/x11.
+const (
+	x11EventPropertyNotify = 28
+	x11PropertyDeleted     = 1       // PropertyNotify state
+	x11PropertyChangeMask  = 1 << 22 // event mask bit
+)
+
+// x11SelectEvents builds a ChangeWindowAttributes request that sets this
+// client's event mask on the window.
+func x11SelectEvents(window, mask uint32) []byte {
+	b := []byte{2, 0, 4, 0} // opcode, unused, length in 4-byte units
+	b = binary.LittleEndian.AppendUint32(b, window)
+	b = binary.LittleEndian.AppendUint32(b, 1<<11) // CWEventMask
+	return binary.LittleEndian.AppendUint32(b, mask)
+}
+
+// x11DestroyWindow builds a DestroyWindow request.
+func x11DestroyWindow(window uint32) []byte {
+	return binary.LittleEndian.AppendUint32([]byte{4, 0, 2, 0}, window)
+}
+
+// x11PropertyNotify decodes a PropertyNotify event.
+func x11PropertyNotify(p x11wire.Packet) (prop x11Property, deleted bool) {
+	return x11Property{
+		window: binary.LittleEndian.Uint32(p.Raw[4:]),
+		atom:   binary.LittleEndian.Uint32(p.Raw[8:]),
+	}, p.Raw[16] == x11PropertyDeleted
+}
+
 // x11Dial connects to the display socket, trying the filesystem unix socket
 // first, then the Linux abstract socket, then TCP.
-func x11Dial(d x11wire.Display) (net.Conn, error) {
+func x11Dial(ctx context.Context, d x11wire.Display, limit *ioLimit) (net.Conn, error) {
+	dialer := net.Dialer{Deadline: limit.next}
 	if d.Net == "unix" {
-		c, err := net.Dial("unix", d.Addr)
+		c, err := dialer.DialContext(ctx, "unix", d.Addr)
 		if err == nil {
 			return c, nil
 		}
-		return net.Dial("unix", "@/tmp/.X11-unix/X"+strconv.Itoa(d.Num))
+		return dialer.DialContext(ctx, "unix", "@/tmp/.X11-unix/X"+strconv.Itoa(d.Num))
 	}
-	return net.Dial(d.Net, d.Addr)
+	return dialer.DialContext(ctx, d.Net, d.Addr)
 }
 
 // loadCookie reads the MIT-MAGIC-COOKIE-1 for the given display from
@@ -139,52 +231,67 @@ func x11Handshake(c net.Conn, name string, data []byte) (*bufio.Reader, x11wire.
 // The connection setup is retried a few times: under rapid connect/disconnect
 // churn the X server can reset a connection mid-handshake ("connection reset by
 // peer"). The original cgo backend tolerated the same transient by retrying
-// XOpenDisplay many times.
-func x11DialDisplay() (*x11conn, error) {
+// XOpenDisplay many times. All attempts share one time limit.
+func x11DialDisplay(ctx context.Context, idle time.Duration) (*x11conn, error) {
 	d, err := x11wire.ParseDisplay(os.Getenv("DISPLAY"))
 	if err != nil {
 		return nil, errUnavailable
 	}
 	name, data := loadCookie(d.Num)
 
+	limit := newIOLimit(ctx, idle, ioDeadline(ctx))
 	for range 10 {
-		x, err := x11dialOnce(d, name, data)
+		x, err := x11dialOnce(ctx, d, name, data, limit)
 		if err == nil {
 			return x, nil
 		}
+		if ctx.Err() != nil || !time.Now().Before(limit.next) {
+			break
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	limit.stop()
 	return nil, errUnavailable
 }
 
 // x11dialOnce makes one connection-setup attempt, falling back to no
 // authorization (common for local unix sockets) if the cookie is rejected.
-func x11dialOnce(d x11wire.Display, name string, data []byte) (*x11conn, error) {
-	c, err := x11Dial(d)
+func x11dialOnce(ctx context.Context, d x11wire.Display, name string, data []byte, limit *ioLimit) (*x11conn, error) {
+	c, err := x11Dial(ctx, d, limit)
 	if err != nil {
 		return nil, err
 	}
+	limit.attach(c.SetDeadline)
 	r, setup, err := x11Handshake(c, name, data)
 	if err != nil {
 		c.Close()
 		if name == "" {
 			return nil, err
 		}
-		if c, err = x11Dial(d); err != nil {
+		if c, err = x11Dial(ctx, d, limit); err != nil {
 			return nil, err
 		}
+		limit.attach(c.SetDeadline)
 		if r, setup, err = x11Handshake(c, "", nil); err != nil {
 			c.Close()
 			return nil, err
 		}
 	}
-	return &x11conn{c: c, r: r, ids: x11wire.NewIDGen(setup), root: setup.Root, atoms: map[string]uint32{}}, nil
+	limit.progress()
+	// The server gives a new connection the ids of a closed one. Starting at a
+	// random id keeps late answers to a timed-out read away from this window.
+	setup.IDBase |= rand.Uint32() << 4 & setup.IDMask
+	return &x11conn{
+		c: c, r: r, ids: x11wire.NewIDGen(setup), root: setup.Root, atoms: map[string]uint32{}, limit: limit,
+		// The length counts 4-byte units, 4096 is the protocol minimum, 24 is the ChangeProperty header.
+		maxData: max(int(setup.MaxReqLen), 4096)*4 - 24,
+	}, nil
 }
 
 // x11Connect dials, authenticates, and creates the 1x1 window used to own or
-// request the selection.
-func x11Connect() (*x11conn, error) {
-	x, err := x11DialDisplay()
+// request the selection. The time limit of the call starts here.
+func x11Connect(ctx context.Context) (*x11conn, error) {
+	x, err := x11DialDisplay(ctx, ioIdleTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -228,6 +335,7 @@ func (x *x11conn) createWindow() error {
 				break // CreateWindow result has been flushed
 			}
 		}
+		x.limit.progress()
 		if created {
 			return nil
 		}
@@ -235,7 +343,10 @@ func (x *x11conn) createWindow() error {
 	return errUnavailable
 }
 
-func (x *x11conn) Close() error { return x.c.Close() }
+func (x *x11conn) Close() error {
+	x.limit.stop()
+	return x.c.Close()
+}
 
 // intern resolves an atom name to its id, caching the result.
 func (x *x11conn) intern(name string) (uint32, error) {
@@ -259,7 +370,7 @@ func (x *x11conn) intern(name string) (uint32, error) {
 // only dials and authenticates; it does not create a window, to avoid churning
 // a server resource on every Init.
 func x11Test() error {
-	c, err := x11DialDisplay()
+	c, err := x11DialDisplay(context.Background(), ioTotalTimeout)
 	if err != nil {
 		return err
 	}
@@ -267,21 +378,34 @@ func x11Test() error {
 	return nil
 }
 
-// x11Read reads the CLIPBOARD selection in the given target format.
-// selectionOwned reports whether any client currently owns the selection. An
+// selectionOwner returns the window that owns the selection, 0 if none does. An
 // unowned selection has no one to answer a ConvertSelection, so the request is
 // simply never replied to; asking the server costs one round trip and turns a
 // read-deadline wait into an immediate empty result.
-func (x *x11conn) selectionOwned(selAtom uint32) (bool, error) {
+func (x *x11conn) selectionOwner(selAtom uint32) (uint32, error) {
 	seq, err := x.send(x11wire.GetSelectionOwner(selAtom))
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	p, err := x.reply(seq)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	return p.SelectionOwner() != 0, nil
+	return p.SelectionOwner(), nil
+}
+
+// x11Owner asks for the window that owns sel, which works even if its app hangs.
+func x11Owner(ctx context.Context, sel selection) (uint32, error) {
+	x, err := x11Connect(ctx)
+	if err != nil {
+		return 0, errUnavailable
+	}
+	defer x.Close()
+	selAtom, err := x.intern(x11SelectionAtom(sel))
+	if err != nil {
+		return 0, err
+	}
+	return x.selectionOwner(selAtom)
 }
 
 // x11SelectionAtom names the X11 selection a Format operation acts on. X11
@@ -295,68 +419,142 @@ func x11SelectionAtom(sel selection) string {
 	return "CLIPBOARD"
 }
 
+// x11Read reads the CLIPBOARD selection in the given target format.
 func x11Read(ctx context.Context, sel selection, target string) ([]byte, error) {
 	return x11ReadSelection(ctx, x11SelectionAtom(sel), target)
 }
 
 // x11ReadSelection reads one target from the named selection.
 func x11ReadSelection(ctx context.Context, selName, target string) ([]byte, error) {
-	x, err := x11Connect()
+	x, err := x11Connect(ctx)
 	if err != nil {
 		return nil, errUnavailable
 	}
 	defer x.Close()
-	x.c.SetReadDeadline(x11Deadline(ctx))
 
-	selAtom, e1 := x.intern(selName)
-	prop, e2 := x.intern("GOLANG_DESIGN_DATA")
-	tgt, e3 := x.intern(target)
-	if e1 != nil || e2 != nil || e3 != nil {
-		return nil, errUnavailable
-	}
-
-	// A selection nobody owns answers nothing at all — the server sends no
-	// SelectionNotify — so a ConvertSelection would sit until the read deadline.
-	// That is the ordinary state of PRIMARY until the user selects something
-	// with the mouse, and of CLIPBOARD before anything is copied, so ask first.
-	if owned, err := x.selectionOwned(selAtom); err != nil {
-		return nil, errUnavailable
-	} else if !owned {
-		return nil, nil
-	}
-
-	if _, err := x.send(x11wire.ConvertSelection(x.win, selAtom, tgt, prop, x11wire.CurrentTime)); err != nil {
-		return nil, errUnavailable
-	}
-	for {
-		p, err := x11wire.NextEvent(x.r)
-		if err != nil {
-			return nil, errUnavailable
-		}
-		if p.EventCode() != x11wire.EventSelectionNotify {
-			continue
-		}
-		if p.SelectionNotify().Property == x11wire.None {
-			return nil, nil // nothing available in this format
-		}
-		break
-	}
-
-	gseq, err := x.send(x11wire.GetProperty(true, x.win, prop, 0, 0, 0xffffffff))
+	v, err := x.readTarget(selName, target)
 	if err != nil {
 		return nil, errUnavailable
 	}
-	rp, err := x.reply(gseq)
-	if err != nil {
-		return nil, errUnavailable
-	}
-	v := rp.PropertyValue()
 	if len(v) == 0 {
 		// An empty property reads back as nil, matching the historical cgo
 		// behavior (and Read's documented "returns nil when absent").
 		return nil, nil
 	}
 	return v, nil
+}
+
+// readTarget asks the owner of the named selection for one target and returns
+// its bytes, or nil if nobody owns the selection or the owner refuses.
+func (x *x11conn) readTarget(selName, target string) ([]byte, error) {
+	prop, err := x.convert(selName, target)
+	if err != nil || prop == x11wire.None {
+		return nil, err
+	}
+	typ, v, err := x.takeProperty(prop)
+	if err != nil {
+		return nil, err
+	}
+	incr, err := x.intern("INCR")
+	if err != nil {
+		return nil, err
+	}
+	if typ == incr {
+		return x.readIncr(prop, v)
+	}
+	return v, nil
+}
+
+// convert has the selection owner store the target in a property of x.win and
+// returns that property, or None if there is nothing to read.
+func (x *x11conn) convert(selName, target string) (uint32, error) {
+	selAtom, e1 := x.intern(selName)
+	prop, e2 := x.intern("GOLANG_DESIGN_DATA")
+	tgt, e3 := x.intern(target)
+	if e1 != nil || e2 != nil || e3 != nil {
+		return 0, errUnavailable
+	}
+
+	// A selection nobody owns answers nothing at all — the server sends no
+	// SelectionNotify — so a ConvertSelection would sit until the read deadline.
+	// That is the ordinary state of PRIMARY until the user selects something
+	// with the mouse, and of CLIPBOARD before anything is copied, so ask first.
+	if owner, err := x.selectionOwner(selAtom); err != nil || owner == 0 {
+		return x11wire.None, err
+	}
+
+	// A large value arrives in chunks, each announced by a PropertyNotify.
+	if _, err := x.send(x11SelectEvents(x.win, x11PropertyChangeMask)); err != nil {
+		return 0, err
+	}
+	if _, err := x.send(x11wire.ConvertSelection(x.win, selAtom, tgt, prop, x11wire.CurrentTime)); err != nil {
+		return 0, err
+	}
+	for {
+		p, err := x.nextEvent()
+		if err != nil {
+			return 0, err
+		}
+		if p.EventCode() != x11wire.EventSelectionNotify {
+			continue
+		}
+		if n := p.SelectionNotify(); n.Selection == selAtom && n.Target == tgt {
+			x.limit.progress()
+			return n.Property, nil // None if not available in this format
+		}
+	}
+}
+
+// takeProperty reads and deletes a property of x.win. The type is None if the
+// property does not exist.
+func (x *x11conn) takeProperty(prop uint32) (typ uint32, v []byte, err error) {
+	seq, err := x.send(x11wire.GetProperty(true, x.win, prop, 0, 0, 0xffffffff))
+	if err != nil {
+		return 0, nil, err
+	}
+	p, err := x.reply(seq)
+	if err != nil {
+		return 0, nil, err
+	}
+	return binary.LittleEndian.Uint32(p.Raw[8:]), p.PropertyValue(), nil
+}
+
+// readIncr collects the chunks of an INCR transfer (ICCCM 2.7.2). The owner
+// writes the next one each time the property is deleted, and an empty one ends
+// the transfer. sizeHint is the INCR property itself, a lower bound of the size.
+func (x *x11conn) readIncr(prop uint32, sizeHint []byte) ([]byte, error) {
+	var buf []byte
+	for {
+		p, err := x.nextEvent()
+		if err != nil {
+			return nil, err
+		}
+		if p.EventCode() != x11EventPropertyNotify {
+			continue
+		}
+		if changed, deleted := x11PropertyNotify(p); deleted || changed.atom != prop {
+			continue
+		}
+		typ, chunk, err := x.takeProperty(prop)
+		if err != nil {
+			return nil, err
+		}
+		if typ == x11wire.None {
+			continue // already taken, this is not the empty chunk that ends the transfer
+		}
+		if typ == x.atoms["INCR"] {
+			return nil, errUnavailable // another transfer has replaced this one
+		}
+		if len(chunk) > 0 {
+			buf = append(buf, chunk...)
+			continue
+		}
+		// xclip announces no size at all.
+		if len(sizeHint) >= 4 && uint64(len(buf)) < uint64(binary.LittleEndian.Uint32(sizeHint)) {
+			return nil, errUnavailable
+		}
+		return buf, nil
+	}
 }
 
 // atomName resolves an atom id to its string name via GetAtomName.
@@ -381,60 +579,24 @@ func x11Targets(ctx context.Context, sel selection) ([]string, error) {
 
 // x11TargetsOf lists the targets the named selection advertises.
 func x11TargetsOf(ctx context.Context, selName string) ([]string, error) {
-	x, err := x11Connect()
+	x, err := x11Connect(ctx)
 	if err != nil {
 		return nil, errUnavailable
 	}
 	defer x.Close()
-	x.c.SetReadDeadline(x11Deadline(ctx))
 
-	selAtom, e1 := x.intern(selName)
-	prop, e2 := x.intern("GOLANG_DESIGN_DATA")
-	tgts, e3 := x.intern("TARGETS")
-	if e1 != nil || e2 != nil || e3 != nil {
-		return nil, errUnavailable
-	}
-
-	// As in x11ReadSelection: an unowned selection never answers, so enumerating
-	// one would block until the read deadline.
-	if owned, err := x.selectionOwned(selAtom); err != nil {
-		return nil, errUnavailable
-	} else if !owned {
-		return nil, nil
-	}
-
-	if _, err := x.send(x11wire.ConvertSelection(x.win, selAtom, tgts, prop, x11wire.CurrentTime)); err != nil {
-		return nil, errUnavailable
-	}
-	for {
-		p, err := x11wire.NextEvent(x.r)
-		if err != nil {
-			return nil, errUnavailable
-		}
-		if p.EventCode() != x11wire.EventSelectionNotify {
-			continue
-		}
-		if p.SelectionNotify().Property == x11wire.None {
-			return nil, nil // empty clipboard
-		}
-		break
-	}
-
-	gseq, err := x.send(x11wire.GetProperty(true, x.win, prop, 0, 0, 0xffffffff))
+	atoms, err := x.readTarget(selName, "TARGETS") // ATOM list, 4 bytes each
 	if err != nil {
 		return nil, errUnavailable
 	}
-	rp, err := x.reply(gseq)
-	if err != nil {
-		return nil, errUnavailable
-	}
-
-	atoms := rp.PropertyValue() // ATOM list, 4 bytes each
 	names := make([]string, 0, len(atoms)/4)
 	for i := 0; i+4 <= len(atoms); i += 4 {
 		name, err := x.atomName(binary.LittleEndian.Uint32(atoms[i:]))
-		if err != nil || name == "" {
-			continue
+		if err != nil && err != errX11Request {
+			return nil, errUnavailable // a shorter list could hide the sensitive marker
+		}
+		if name == "" {
+			continue // the owner listed an atom that does not exist
 		}
 		names = append(names, name)
 	}
@@ -503,7 +665,7 @@ func x11TargetFor(t Format) (string, bool) {
 
 // x11WritePayloads resolves items to their selection targets and takes
 // ownership serving all of them. It is the X11 half of writeAll.
-func x11WritePayloads(sel selection, items []Item, loops int) (<-chan struct{}, error) {
+func x11WritePayloads(ctx context.Context, sel selection, items []Item, loops int) (<-chan struct{}, error) {
 	payloads := make([]x11Payload, 0, len(items))
 	// Two different tokens can resolve to the same target — FmtImage and
 	// Register("image/png") are both image/png — and TARGETS should advertise
@@ -520,7 +682,7 @@ func x11WritePayloads(sel selection, items []Item, loops int) (<-chan struct{}, 
 		seen[target] = true
 		payloads = append(payloads, x11Payload{target: target, buf: it.Bytes})
 	}
-	return x11WriteAll(sel, payloads, loops)
+	return x11WriteAll(ctx, sel, payloads, loops)
 }
 
 // x11Target is one advertised selection target: the atom a requestor asks for,
@@ -543,16 +705,18 @@ type x11Payload struct {
 // several owners racing for the selection.
 //
 // It serves requestors until ownership is lost (another writer overwrites it).
-// The returned channel is closed on that loss, matching the documented contract.
-func x11WriteAll(sel selection, payloads []x11Payload, loops int) (<-chan struct{}, error) {
-	x, err := x11Connect()
+// The returned channel gets its value on that loss and is closed once running
+// transfers are finished, matching the documented contract.
+func x11WriteAll(ctx context.Context, sel selection, payloads []x11Payload, loops int) (<-chan struct{}, error) {
+	x, err := x11Connect(ctx)
 	if err != nil {
 		return nil, errUnavailable
 	}
 
 	selAtom, e1 := x.intern(x11SelectionAtom(sel))
 	targets, e2 := x.intern("TARGETS")
-	if e1 != nil || e2 != nil {
+	_, e3 := x.intern("INCR") // for startTransfer
+	if e1 != nil || e2 != nil || e3 != nil {
 		x.Close()
 		return nil, errUnavailable
 	}
@@ -581,71 +745,173 @@ func x11WriteAll(sel selection, payloads []x11Payload, loops int) (<-chan struct
 		return nil, errUnavailable
 	}
 
+	// Ownership lasts until someone else copies, so ctx and its limit end here.
+	if err := x.limit.clear(); err != nil {
+		x.Close()
+		return nil, errUnavailable
+	}
+	x.stall = x11StallTimeout
+	x.transfers = map[x11Property]*x11Transfer{}
 	done := make(chan struct{}, 1)
 	go func() {
 		defer x.Close()
-		x.serveSelection(selAtom, targets, tgts, loops)
-		done <- struct{}{}
-		close(done)
+		x.serveSelection(selAtom, targets, tgts, loops, done)
 	}()
 	return done, nil
 }
 
 // serveSelection runs the owner event loop, answering selection requests until
-// a SelectionClear (ownership lost) or a connection error.
-// serveSelection runs the owner event loop, answering selection requests until
-// a SelectionClear (ownership lost) or a connection error.
+// a SelectionClear (ownership lost) or a connection error. Large transfers that
+// are still running then are finished first, unless they stall.
 //
 // When loops is positive it also stops after serving the data that many times,
 // dropping ownership so the content is no longer pastable (#22). A request for
 // TARGETS does not count: a normal paste asks what is available and then asks
 // for one of those, so counting metadata would make Loops(1) serve nothing.
-func (x *x11conn) serveSelection(sel, targets uint32, tgts []x11Target, loops int) {
-	for {
-		p, err := x11wire.NextEvent(x.r)
+//
+// It sends one value to done as soon as another writer takes the selection, or
+// after the last transfer when loops ran out. It closes done once no transfer is
+// running, so that a program can exit without cutting one off.
+func (x *x11conn) serveSelection(sel, targets uint32, tgts []x11Target, loops int, done chan<- struct{}) {
+	signal := sync.OnceFunc(func() { done <- struct{}{} })
+	defer close(done)
+	defer signal()
+
+	owned := true
+	for ; owned || len(x.transfers) > 0 || len(x.pending) > 0; x.dropStalled() {
+		p, err := x.nextEvent()
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			continue
+		}
 		if err != nil {
 			return
 		}
 		switch p.EventCode() {
 		case x11wire.EventSelectionClear:
-			return
+			owned = false
+			signal()
+		case x11EventPropertyNotify:
+			if prop, deleted := x11PropertyNotify(p); deleted {
+				x.sendChunk(prop)
+			} else {
+				x.propertyWritten(prop, p.Sequence())
+			}
 		case x11wire.EventSelectionRequest:
 			req := p.SelectionRequest()
 			if req.Selection != sel {
 				continue
 			}
+			if !owned {
+				x.answerSelectionRequest(req, x11wire.None, nil) // refuses
+				continue
+			}
 			if x.answerSelectionRequest(req, targets, tgts) && loops > 0 {
 				loops--
 				if loops == 0 {
-					// The reply to this last request has been written to the
-					// socket but not necessarily processed by the server, and
-					// returning here closes the connection. Round-trip first:
-					// tearing down the connection with the ChangeProperty and
-					// SelectionNotify still in flight loses them, and the
-					// requestor then waits for a notify that never comes —
-					// which is a read that hangs until its deadline rather
-					// than one that comes back empty.
-					x.roundTrip(sel)
-					return
+					// Destroying the window gives up the selection, and unlike
+					// SetSelectionOwner it cannot take it from a newer owner.
+					// Requests sent before that are pending after the round trip.
+					x.send(x11DestroyWindow(x.win))
+					if x.roundTrip(sel) != nil {
+						return
+					}
+					owned = false
 				}
 			}
 		}
 	}
+	// The last reply has been written to the socket but not necessarily
+	// processed by the server, and returning here closes the connection.
+	// Round-trip first: tearing down the connection with the ChangeProperty and
+	// SelectionNotify still in flight loses them, and the requestor then waits
+	// for a notify that never comes — which is a read that hangs until its
+	// deadline rather than one that comes back empty.
+	x.roundTrip(sel)
 }
 
-// answerSelectionRequest replies to a single SelectionRequest: it serves the
-// data for our target, the supported list for TARGETS, or refuses otherwise,
-// then notifies the requestor.
-// roundTrip issues a request that has a reply and waits for it, so everything
-// sent before it has been processed by the server. Any events that arrive while
-// waiting are discarded, which is what x11conn.reply already does — acceptable
-// here because the caller is on its way out and has served its quota.
-func (x *x11conn) roundTrip(sel uint32) {
-	seq, err := x.send(x11wire.GetSelectionOwner(sel))
-	if err != nil {
+// startTransfer announces a value that does not fit in one request (ICCCM
+// 2.7.2). The chunks follow from sendChunk.
+func (x *x11conn) startTransfer(req x11wire.SelectionRequestEvent, t x11Target) {
+	x.send(x11SelectEvents(req.Requestor, x11PropertyChangeMask))
+	size := binary.LittleEndian.AppendUint32(nil, uint32(len(t.buf)))
+	seq, _ := x.send(x11wire.ChangeProperty(req.Requestor, req.Property, x.atoms["INCR"], 32, size))
+	x.transfers[x11Property{req.Requestor, req.Property}] = &x11Transfer{
+		target: t.atom, rest: t.buf, deadline: time.Now().Add(x.stall), last: seq,
+	}
+}
+
+// propertyWritten ends the transfer to prop if the write was not one of its
+// own: the requestor has given up on it and uses the property for another paste.
+// An event carries the number of the last request the server has processed, so
+// our own write is the first event with the number of that request.
+func (x *x11conn) propertyWritten(prop x11Property, seq uint16) {
+	t, ok := x.transfers[prop]
+	switch {
+	case !ok:
+	case seq == t.last && !t.seen:
+		t.seen, t.started = true, true
+	case t.started: // events before that are older than the transfer
+		x.endTransfer(prop)
+	}
+}
+
+// sendChunk writes the next chunk of the transfer to prop, if there is one. The
+// chunk after the last byte is empty and ends the transfer.
+func (x *x11conn) sendChunk(prop x11Property) {
+	t, ok := x.transfers[prop]
+	if !ok || !t.seen { // unseen means that something older was deleted
 		return
 	}
-	x.reply(seq)
+	chunk := t.rest[:min(len(t.rest), x.maxData)]
+	t.last, _ = x.send(x11wire.ChangeProperty(prop.window, prop.atom, t.target, 8, chunk))
+	if len(chunk) == 0 {
+		x.endTransfer(prop)
+		return
+	}
+	t.seen = false
+	t.rest = t.rest[len(chunk):]
+	t.deadline = time.Now().Add(x.stall)
+}
+
+// endTransfer forgets the transfer to prop, if there is one, and stops watching
+// the window after its last.
+func (x *x11conn) endTransfer(prop x11Property) {
+	if _, ok := x.transfers[prop]; !ok {
+		return
+	}
+	delete(x.transfers, prop)
+	for other := range x.transfers {
+		if other.window == prop.window {
+			return
+		}
+	}
+	x.send(x11SelectEvents(prop.window, 0))
+}
+
+// dropStalled ends the transfers without progress, which includes those whose
+// window is gone, and wakes the next read when another one could stall.
+func (x *x11conn) dropStalled() {
+	var next time.Time
+	for prop, t := range x.transfers {
+		if !time.Now().Before(t.deadline) {
+			x.endTransfer(prop)
+		} else if next.IsZero() || t.deadline.Before(next) {
+			next = t.deadline
+		}
+	}
+	x.c.SetReadDeadline(next)
+}
+
+// roundTrip issues a request that has a reply and waits for it, so everything
+// sent before it has been processed by the server.
+func (x *x11conn) roundTrip(sel uint32) error {
+	x.c.SetReadDeadline(time.Now().Add(x.stall))
+	seq, err := x.send(x11wire.GetSelectionOwner(sel))
+	if err != nil {
+		return err
+	}
+	_, err = x.reply(seq)
+	return err
 }
 
 // answerSelectionRequest replies to one SelectionRequest and reports whether it
@@ -659,6 +925,7 @@ func (x *x11conn) answerSelectionRequest(req x11wire.SelectionRequestEvent, targ
 		Property:  req.Property,
 	}
 	served := false
+	prop := x11Property{req.Requestor, req.Property}
 	switch req.Target {
 	case targets:
 		// Advertise the supported targets so correct clients re-request the
@@ -669,12 +936,18 @@ func (x *x11conn) answerSelectionRequest(req x11wire.SelectionRequestEvent, targ
 		for _, t := range tgts {
 			atoms = append(atoms, t.atom)
 		}
+		x.endTransfer(prop) // or a late deletion would put a chunk over this answer
 		x.send(x11wire.ChangeProperty(req.Requestor, req.Property,
 			x11wire.AtomATOM, 32, x11wire.AtomList(atoms...)))
 	default:
 		for _, t := range tgts {
 			if req.Target == t.atom {
-				x.send(x11wire.ChangeProperty(req.Requestor, req.Property, t.atom, 8, t.buf))
+				if len(t.buf) <= x.maxData {
+					x.endTransfer(prop)
+					x.send(x11wire.ChangeProperty(req.Requestor, req.Property, t.atom, 8, t.buf))
+				} else {
+					x.startTransfer(req, t)
+				}
 				served = true
 				break
 			}

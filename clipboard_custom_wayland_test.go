@@ -10,6 +10,7 @@ package clipx
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"testing"
@@ -34,7 +35,7 @@ func TestWaylandCustomWrite(t *testing.T) {
 
 	const mime = "application/x.golang-design.clipboard-wl-write"
 	f := Register(mime)
-	if _, err := wlWrite(selClipboard, f, rawCustom); err != nil {
+	if _, err := wlWrite(context.Background(), selClipboard, f, rawCustom); err != nil {
 		t.Fatalf("wlWrite: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -69,7 +70,7 @@ func TestWaylandCustomRead(t *testing.T) {
 	time.Sleep(200 * time.Millisecond) // let wl-copy acquire selection ownership
 
 	f := Register(mime)
-	got, err := wlRead(selClipboard, f)
+	got, err := wlRead(context.Background(), selClipboard, f)
 	if err != nil {
 		t.Fatalf("wlRead: %v", err)
 	}

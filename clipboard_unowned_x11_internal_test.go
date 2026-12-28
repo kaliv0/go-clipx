@@ -36,8 +36,8 @@ func x11Ready(t *testing.T) {
 //
 // An unowned selection never answers a ConvertSelection — the server sends no
 // SelectionNotify at all — so without asking for the owner first the read sits
-// until x11ReadTimeout. That is a 5 s block, and Watch pays it synchronously
-// before it returns, so Watch(ctx, FmtText, FromPrimary()) would hang for 5 s on
+// until ioIdleTimeout. That is a 2 s block, and Watch pays it synchronously
+// before it returns, so Watch(ctx, FmtText, FromPrimary()) would hang for 2 s on
 // any session where nothing had been selected yet, then again on every poll.
 func TestReadUnownedSelectionReturnsPromptly(t *testing.T) {
 	x11Ready(t)
@@ -52,10 +52,10 @@ func TestReadUnownedSelectionReturnsPromptly(t *testing.T) {
 	if got != nil {
 		t.Fatalf("x11ReadSelection of an unowned selection = %q, want nil", got)
 	}
-	if took > x11ReadTimeout/2 {
+	if took > ioIdleTimeout/2 {
 		t.Fatalf("x11ReadSelection of an unowned selection took %v, want well under the "+
 			"%v read deadline: it waited for a SelectionNotify that nobody was going to send",
-			took, x11ReadTimeout)
+			took, ioIdleTimeout)
 	}
 }
 
@@ -74,43 +74,39 @@ func TestTargetsOfUnownedSelectionReturnsPromptly(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("x11TargetsOf an unowned selection = %v, want none", got)
 	}
-	if took > x11ReadTimeout/2 {
+	if took > ioIdleTimeout/2 {
 		t.Fatalf("x11TargetsOf an unowned selection took %v, want well under the %v read deadline",
-			took, x11ReadTimeout)
+			took, ioIdleTimeout)
 	}
 }
 
 // TestDeadlineBoundsTheRead checks a caller's deadline actually shortens the
 // wire wait rather than being ignored in favor of the package ceiling.
 //
-// This is a unit test on the deadline calculation rather than an end-to-end
-// read, deliberately. Arranging a selection whose owner accepts a request and
-// then never answers takes a second uncooperative process; without one, every
-// end-to-end read returns promptly for reasons of its own — an unowned selection
-// short-circuits, and an owned one refuses an unknown target — so an end-to-end
-// test would pass whether or not the context was consulted at all.
+// This is a unit test on the deadline calculation. TestStalledRead and
+// TestTricklingOwnerHitsTotal do end-to-end reads from an uncooperative owner.
 func TestDeadlineBoundsTheRead(t *testing.T) {
-	ceiling := time.Now().Add(x11ReadTimeout)
+	ceiling := time.Now().Add(ioTotalTimeout)
 
 	// A deadline sooner than the ceiling wins: that is the point of taking a
 	// context, and before this the ceiling was the only answer available.
 	soon := time.Now().Add(200 * time.Millisecond)
 	ctx, cancel := context.WithDeadline(context.Background(), soon)
 	defer cancel()
-	if got := x11Deadline(ctx); !got.Equal(soon) {
-		t.Fatalf("x11Deadline with a 200ms deadline = %v, want the caller's %v", got, soon)
+	if got := ioDeadline(ctx); !got.Equal(soon) {
+		t.Fatalf("ioDeadline with a 200ms deadline = %v, want the caller's %v", got, soon)
 	}
 
 	// A deadline beyond the ceiling does not extend it: a caller cannot ask this
 	// package to sit on a wire read for an hour.
 	far, cancelFar := context.WithDeadline(context.Background(), time.Now().Add(time.Hour))
 	defer cancelFar()
-	if got := x11Deadline(far); got.After(ceiling.Add(time.Second)) {
-		t.Fatalf("x11Deadline with an hour-long deadline = %v, want it capped near %v", got, ceiling)
+	if got := ioDeadline(far); got.After(ceiling.Add(time.Second)) {
+		t.Fatalf("ioDeadline with an hour-long deadline = %v, want it capped near %v", got, ceiling)
 	}
 
 	// No deadline at all keeps the previous behavior.
-	if got := x11Deadline(context.Background()); got.Before(time.Now().Add(x11ReadTimeout / 2)) {
-		t.Fatalf("x11Deadline without a deadline = %v, want about %v out", got, x11ReadTimeout)
+	if got := ioDeadline(context.Background()); got.Before(time.Now().Add(ioTotalTimeout / 2)) {
+		t.Fatalf("ioDeadline without a deadline = %v, want about %v out", got, ioTotalTimeout)
 	}
 }

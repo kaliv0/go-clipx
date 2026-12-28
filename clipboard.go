@@ -74,8 +74,9 @@ they work with Finder, Nautilus and Dolphin:
 
 # Watching for changes
 
-Write returns a channel that fires once, when something else replaces what you
-wrote. Watch reports every change until ctx is canceled:
+Write returns a channel that receives one value when something else replaces
+what you wrote, and is closed when running pastes are finished. Watch reports
+every change until ctx is canceled:
 
 	for data := range clipx.Watch(ctx, clipx.FmtText) {
 		fmt.Println(string(data.Bytes))
@@ -85,7 +86,8 @@ wrote. Watch reports every change until ctx is canceled:
 
 Password managers mark what they copy as sensitive. Sensitive reports that
 mark, and so does Data.Sensitive on every value from Watch; a tool that keeps
-or syncs the clipboard should skip such content.
+or syncs the clipboard should skip such content. If Watch cannot find out, it
+marks the copy as sensitive.
 
 # Linux
 
@@ -115,6 +117,7 @@ import (
 	"image/png"
 	"os"
 	"sync"
+	"time"
 )
 
 // The errors a clipboard operation can report. They exist so a caller can tell
@@ -122,7 +125,7 @@ import (
 // a distinction the byte-only API used to flatten into a nil result.
 var (
 	// ErrUnavailable means the clipboard itself could not be reached: no X
-	// server, or a display connection that failed.
+	// server, a display connection that failed, or no answer in time.
 	ErrUnavailable = errors.New("clipx: unavailable")
 	// ErrUnsupported means this platform cannot do what was asked, for
 	// example the primary selection on macOS.
@@ -289,8 +292,10 @@ var (
 //
 // It fails, with an error wrapping ErrUnavailable, when there is nothing to
 // talk to: on Linux, neither a Wayland compositor offering data-control nor an
-// X server. After a failed Init, Read and Write return errors and Watch
-// delivers nothing.
+// X server. It waits up to 10 seconds for each of the two to answer, as they may
+// still be starting, but does not wait for one that does not accept connections
+// yet. That limit is provisional and may change. After a failed Init, Read and
+// Write return errors and Watch delivers nothing.
 func Init() error {
 	initOnce.Do(func() {
 		initError = initialize()
@@ -304,6 +309,11 @@ func Init() error {
 // The bytes are in the format's encoding: UTF-8 for FmtText, PNG for FmtImage
 // whatever the copying app used, and a text/uri-list for FmtFiles. A custom
 // format from Register comes back exactly as it sits on the clipboard.
+//
+// On X11 and Wayland, Read fails with ErrUnavailable if nothing arrives for 2
+// seconds, or if the content is not complete after 10 seconds or at the deadline
+// of ctx. Both limits are provisional and may change. It never returns partial
+// content. If ctx is canceled while Read runs, it returns context.Canceled.
 //
 // Pass FromPrimary to read the primary selection instead of the clipboard.
 func Read(ctx context.Context, t Format, opts ...Option) ([]byte, error) {
@@ -332,14 +342,26 @@ func Read(ctx context.Context, t Format, opts ...Option) ([]byte, error) {
 // Write puts buf on the clipboard in format t, replacing what was there.
 //
 // The data is on the clipboard as soon as Write returns. The returned channel
-// is optional: it receives one value, and is then closed, when something else
-// later replaces the clipboard. If nothing ever does, it never fires, so do not
-// wait on it to learn that the write finished.
+// is optional. It receives one value when something else later replaces the
+// clipboard, or when a Loops limit drops the data. It is closed when the pastes
+// still running at that point are finished, which on X11 can be later. If
+// nothing ever replaces the data, neither happens, so do not wait on it to
+// learn that the write finished.
+//
+// A program that only serves the data and then exits should wait for the close,
+// or it can cut off a large paste:
+//
+//	for range changed {
+//	}
 //
 // For FmtImage, buf is converted to PNG first. PNG is stored as it is; another
 // encoding is converted if the program has imported its decoder (for example
 // _ "image/jpeg" or _ "golang.org/x/image/webp"); anything else is stored
 // unchanged.
+//
+// On X11 and Wayland, if ctx ends while Write runs, or the X server or the
+// compositor does not answer in time (see Read), Write fails and the clipboard
+// may be left empty.
 //
 // Pass FromPrimary to write the primary selection instead, or Loops to limit
 // how many times the data is pasted.
@@ -383,9 +405,10 @@ func (i Item) apply(c *config) { c.items = append(c.items, i) }
 // do the same thing: every write replaces the whole clipboard, so only the last
 // one would survive.
 //
-// The returned channel behaves as Write's does: it receives one value, and is
-// then closed, when something else later replaces the whole set. Given no
-// items, WriteAll does nothing and returns a nil channel and a nil error.
+// The returned channel behaves as Write's does: it receives one value when
+// something else later replaces the whole set, and is closed when running pastes
+// are finished. Given no items, WriteAll does nothing and returns a nil channel
+// and a nil error. It can fail partway for the same reasons as Write.
 //
 // Pass FromPrimary to publish to the primary selection instead, or Loops to
 // limit how many times the set is served.
@@ -500,8 +523,15 @@ type Data struct {
 	// Sensitive reports that the application that copied this marked it as
 	// sensitive, as password managers do with passwords; see Sensitive. A
 	// tool that keeps or shares what is copied should drop it.
+	//
+	// It is also true when Watch could not find out: the check failed three
+	// times, or the copy was replaced or gone before it was checked. An app
+	// that does not list its formats counts as not sensitive.
 	Sensitive bool
 }
+
+// watchInterval is how often Watch checks the clipboard on X11 and macOS.
+const watchInterval = 250 * time.Millisecond
 
 // Watch reports each change to the clipboard in the given formats until ctx is
 // canceled, and then closes the channel. Each value carries the format it was
@@ -511,6 +541,22 @@ type Data struct {
 //	for data := range clipx.Watch(ctx, clipx.FmtText) {
 //		fmt.Println(string(data.Bytes))
 //	}
+//
+// Content that is on the clipboard when Watch starts is not reported. Native
+// Wayland reports changes as they happen, X11 and macOS are checked every 250
+// milliseconds.
+//
+// Data.Sensitive says whether a copy was marked by a password manager. On
+// Wayland the answer comes with the copy itself. On X11 and macOS it is a
+// separate check right after the content is read, and a copy that is replaced or
+// gone at that moment is marked as sensitive. On X11 the check can also fail. It
+// is retried twice, and then the copy is marked as sensitive. An app that does
+// not list its formats counts as not sensitive.
+//
+// If the connection to the Wayland compositor is lost, or an app does not hand
+// over its copy, Watch connects again about once a second. Content copied in the
+// meantime is reported once it can be read, unless it is the same as the last
+// one. If the first connection fails, the channel is closed at once.
 //
 // Pass FromPrimary to watch the primary selection instead of the clipboard.
 func Watch(ctx context.Context, opts ...Option) <-chan Data {
@@ -527,13 +573,9 @@ func Watch(ctx context.Context, opts ...Option) <-chan Data {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for b := range in {
-				// Checked once the change is seen, so a value copied and
-				// replaced in the same instant may be judged by its
-				// successor's marker.
-				secret, _ := Sensitive(ctx, withSelection(c.sel))
+			for d := range in {
 				select {
-				case out <- Data{Format: f, Bytes: b, Sensitive: secret}:
+				case out <- d:
 				case <-ctx.Done():
 					return
 				}

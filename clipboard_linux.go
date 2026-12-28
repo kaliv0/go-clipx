@@ -16,9 +16,111 @@ package clipx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"sync"
 	"time"
 )
+
+// How long a call may take on X11 and Wayland. Both values are provisional and
+// not based on measurements. They are vars only for tests. The probes of Init
+// have only the total, as it keeps their answer while a server may still start.
+var (
+	ioIdleTimeout  = 2 * time.Second  // without an answer or a piece of content
+	ioTotalTimeout = 10 * time.Second // even if content keeps arriving
+)
+
+// ioDeadline is when a call should give up at the latest: the caller's deadline
+// when it has one and it is sooner, and ioTotalTimeout from now otherwise.
+func ioDeadline(ctx context.Context) time.Time {
+	ceiling := time.Now().Add(ioTotalTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(ceiling) {
+		return d
+	}
+	return ceiling
+}
+
+// ioLimit lets the I/O of a call fail after a while without progress, at the
+// total deadline, and as soon as ctx is done.
+type ioLimit struct {
+	idle  time.Duration
+	total time.Time
+	next  time.Time   // when to give up without further progress
+	stop  func() bool // detaches the limit from ctx
+
+	mu   sync.Mutex
+	set  func(time.Time) error // sets the deadline of the connection or pipe
+	over bool                  // ctx is done or the limit is cleared
+}
+
+func newIOLimit(ctx context.Context, idle time.Duration, total time.Time) *ioLimit {
+	l := &ioLimit{idle: idle, total: total}
+	l.progress()
+	l.stop = context.AfterFunc(ctx, func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.over = true
+		if l.set != nil {
+			l.set(time.Now())
+		}
+	})
+	return l
+}
+
+// attach applies the limit to a connection or pipe, given its deadline setter.
+func (l *ioLimit) attach(set func(time.Time) error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.set = set
+	if l.over {
+		set(time.Now())
+	} else {
+		set(l.next)
+	}
+}
+
+// progress restarts the idle limit.
+func (l *ioLimit) progress() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.over {
+		return // must not undo a cancel
+	}
+	l.next = time.Now().Add(l.idle)
+	if l.total.Before(l.next) {
+		l.next = l.total
+	}
+	if l.set != nil {
+		l.set(l.next)
+	}
+}
+
+// clear removes the limit. It fails if ctx is already done, as its hook may still expire the I/O.
+func (l *ioLimit) clear() error {
+	if !l.stop() {
+		return os.ErrDeadlineExceeded
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.over = true
+	return l.set(time.Time{})
+}
+
+// progressReader restarts the idle limit with every piece it reads.
+type progressReader struct {
+	r     io.Reader
+	limit *ioLimit
+}
+
+func (p progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.limit.progress()
+	}
+	return n, err
+}
 
 var helpmsg = `%w: Failed to connect to the X11 display, so the clipboard
 package will not work properly. Make sure an X server is running and the
@@ -56,58 +158,83 @@ func initialize() error {
 // Wayland data-control offer or the X11 TARGETS list.
 func enumerateFormats(ctx context.Context, sel selection) []Format {
 	if useWayland {
-		return wlEnumerateFormats(sel)
+		return wlEnumerateFormats(ctx, sel)
 	}
 	return x11EnumerateFormats(ctx, sel)
 }
 
 func read(ctx context.Context, sel selection, t Format) (buf []byte, err error) {
 	if useWayland {
-		return wlRead(sel, t)
+		buf, err := wlRead(ctx, sel, t)
+		return buf, ioError(ctx, err)
 	}
 	target, ok := x11TargetFor(t)
 	if !ok {
 		return nil, errUnsupported
 	}
 	// On X11 a MIME type is used directly as the target atom.
-	return x11Read(ctx, sel, target)
+	buf, err = x11Read(ctx, sel, target)
+	return buf, ioError(ctx, err)
 }
 
 func writeAll(ctx context.Context, sel selection, items []Item, loops int) (<-chan struct{}, error) {
 	if useWayland {
-		return wlWriteAll(sel, items, loops)
+		changed, err := wlWriteAll(ctx, sel, items, loops)
+		return changed, ioError(ctx, err)
 	}
-	return x11WritePayloads(sel, items, loops)
+	changed, err := x11WritePayloads(ctx, sel, items, loops)
+	return changed, ioError(ctx, err)
 }
 
-func watch(ctx context.Context, sel selection, t Format) <-chan []byte {
+func watch(ctx context.Context, sel selection, t Format) <-chan Data {
 	if useWayland {
 		return wlWatch(ctx, sel, t)
 	}
-	recv := make(chan []byte, 1)
-	ti := time.NewTicker(time.Second)
-	last, _ := Read(ctx, t, withSelection(sel))
+	recv := make(chan Data, 1)
+	last, err := Read(ctx, t, withSelection(sel))
+	// If the first read fails, only the owner can tell later whether the content is old.
+	unread := err != nil && !errors.Is(err, ErrNoData)
+	var firstOwner uint32
+	var ownerErr error
+	if unread {
+		firstOwner, ownerErr = x11Owner(ctx, sel)
+	}
 	go func() {
-		defer ti.Stop()
+		defer close(recv)
 		for {
 			select {
 			case <-ctx.Done():
-				close(recv)
 				return
-			case <-ti.C:
-				b, _ := Read(ctx, t, withSelection(sel)) // a failed read is nothing new to report
-				if b == nil {
+			case <-time.After(watchInterval): // counted from the end of a slow read, so others get the lock
+			}
+			b, err := Read(ctx, t, withSelection(sel))
+			if err != nil && !errors.Is(err, ErrNoData) {
+				continue // a failed read is nothing new to report
+			}
+			if unread {
+				unread = false
+				owner, err := x11Owner(ctx, sel)
+				if ownerErr != nil || err != nil || owner == firstOwner {
+					last = b
 					continue
 				}
-				if !bytes.Equal(last, b) {
-					select {
-					case recv <- b:
-						last = b
-					case <-ctx.Done():
-						close(recv)
-						return
-					}
+			}
+			if b == nil || bytes.Equal(last, b) {
+				continue
+			}
+			last = b
+			d := Data{Format: t, Bytes: b, Sensitive: sensitiveOrUnknown(ctx, sel)}
+			if !d.Sensitive {
+				// The answer may be about newer content, trust it only if b is still there.
+				if again, _ := Read(ctx, t, withSelection(sel)); !bytes.Equal(again, b) {
+					d.Sensitive = true
+					last = nil // the same text copied again gets its own answer
 				}
+			}
+			select {
+			case recv <- d:
+			case <-ctx.Done():
+				return
 			}
 		}
 	}()
@@ -118,11 +245,24 @@ func watch(ctx context.Context, sel selection, t Format) <-chan []byte {
 // by the Wayland offer's MIME types, or the X11 selection's targets.
 func sensitive(ctx context.Context, sel selection) (bool, error) {
 	if useWayland {
-		mimes, err := wlSelectionMIMEs(sel)
+		mimes, err := wlSelectionMIMEs(ctx, sel)
 		if err != nil {
-			return false, err
+			return false, ioError(ctx, err)
 		}
 		return containsAny(mimes, x11SensitiveTarget), nil
 	}
-	return x11Sensitive(ctx, sel)
+	secret, err := x11Sensitive(ctx, sel)
+	return secret, ioError(ctx, err)
+}
+
+// ioError maps an i/o timeout and errUnavailable, which X11 returns for it, to
+// context.Canceled if ctx was canceled, and to errUnavailable otherwise.
+func ioError(ctx context.Context, err error) error {
+	if !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, errUnavailable) {
+		return err
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ctx.Err()
+	}
+	return errUnavailable
 }

@@ -150,7 +150,7 @@ correct is how the bug comes back.
 An unowned selection was the other trap, and it is the *ordinary* state of
 PRIMARY: nobody owns it until the user selects something with the mouse. Such a
 selection never answers a `ConvertSelection` — the server sends no
-`SelectionNotify` at all — so the read sat until `x11ReadTimeout`, five seconds.
+`SelectionNotify` at all — so the read sat until its time limit, then five seconds.
 `Watch` pays that synchronously before returning, so `Watch(ctx, FmtText,
 FromPrimary())` would have blocked for five seconds on any fresh session and
 again on every poll. `x11Read` and `x11Targets` now ask `GetSelectionOwner`

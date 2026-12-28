@@ -10,6 +10,7 @@ package clipx
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"testing"
@@ -35,7 +36,7 @@ func TestWaylandWriteAll(t *testing.T) {
 	const mime = "application/x.golang-design.clipboard-wl-writeall"
 	plain := []byte("plain text")
 
-	if _, err := wlWriteAll(selClipboard, []Item{
+	if _, err := wlWriteAll(context.Background(), selClipboard, []Item{
 		{Format: Register(mime), Bytes: rawCustom},
 		{Format: FmtText, Bytes: plain},
 	}, 0); err != nil {

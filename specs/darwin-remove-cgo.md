@@ -124,6 +124,7 @@ classNSData       := objc.GetClass("NSData")
 - **`changeCount()`** → `[[NSPasteboard generalPasteboard] changeCount]`,
   driving both the `write` notification goroutine and the `watch` poller exactly
   as the Cgo version does (the 1-second polling cadence is unchanged).
+  *(`Watch` now polls every 250 ms.)*
 
 The global `lock` (clipboard.go) still serializes access; no concurrency change.
 
@@ -166,7 +167,7 @@ These won't surface as CI failures, so they are called out explicitly:
 - **Autorelease pools.** `dataForType:` and `+[NSData dataWithBytes:length:]`
   return *autoreleased* objects. Go goroutines run on arbitrary OS threads with
   no `NSAutoreleasePool` and no run loop, so these objects leak ("autoreleased
-  with no pool in place — just leaking"), and `Watch` calls `Read` every second
+  with no pool in place — just leaking"), and `Watch` keeps calling `Read`
   *forever*. **Each operation must wrap its pasteboard work in an autorelease
   pool** (drain on return). Confirm the exact `purego/objc` helper at
   implementation time; if none exists, create/drain `NSAutoreleasePool` directly

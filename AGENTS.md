@@ -38,13 +38,14 @@ Register(mime string) Format
 
 ## Rules
 
-- Call `Init` once, before other calls, and handle its error. A Linux host without a display fails here.
-- Treat `ErrNoData` as an empty clipboard, not as a failure. `ErrUnavailable` means no clipboard, `ErrUnsupported` means the platform cannot do it.
+- Call `Init` once, before other calls, and handle its error. A Linux host without a display fails here. It keeps its first answer, so it gives a display server that is still starting more time than other calls: up to 10 seconds each for Wayland and X11. It does not wait for one that does not accept connections yet.
+- Treat `ErrNoData` as an empty clipboard, not as a failure. `ErrUnavailable` means no clipboard or no answer in time, `ErrUnsupported` means the platform cannot do it.
 - On Linux the writing process serves the data. Keep it running for as long as the data should be pasteable.
-- The channel from `Write` fires when the data is replaced. Do not wait on it to learn that the write finished.
+- The channel from `Write` receives a value when the data is replaced, and is closed when running pastes are finished. Before exiting, wait for the close with `for range changed {}`. Do not wait on it to learn that the write finished.
 - Each write replaces the whole clipboard. Use `WriteAll` for several formats of the same content.
-- Skip content marked by `Sensitive` or `Data.Sensitive` when storing or syncing the clipboard.
-- On native Wayland a read does not follow the deadline of `ctx` yet. Other calls wait while it runs.
+- Skip content marked by `Sensitive` or `Data.Sensitive` when storing or syncing the clipboard. `Watch` sets `Data.Sensitive` to true when it cannot tell: the check failed three times (X11), or the copy was replaced or gone before the check (X11, macOS). `Sensitive` returns the error instead, so treat an error as sensitive. Apps that do not list their formats count as not sensitive.
+- `Watch` does not report content that is there when it starts. Native Wayland reports changes as they happen, X11 and macOS are checked every 250 ms. A lost Wayland connection, or one on which a read failed, is replaced about once a second. The channel closes when `ctx` is done, or at once if the first connection fails.
+- On Linux a read or write stops with `ErrUnavailable` at the deadline of `ctx`, after 2 seconds without an answer or new data, or after 10 seconds in total. Both limits are provisional and may change. Canceling `ctx` during a call returns `context.Canceled`. `Formats` returns an empty list instead of these errors. Other calls wait while one runs, and these limits and `ctx` do not cover that wait.
 - `Loops` is ignored on macOS, so it does not clear a secret there.
 
 ## Common mistakes

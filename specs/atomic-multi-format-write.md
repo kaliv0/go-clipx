@@ -61,8 +61,8 @@ without a breaking change.
 - **`FmtImage` items are normalized to PNG** exactly as `Write` does, per item.
 - **No items**: nothing is written and the returned channel is nil, matching
   `Write`'s failure return.
-- The returned channel keeps `Write`'s contract: one value then closed, when the
-  whole set is replaced by another writer.
+- The returned channel keeps `Write`'s contract: one value when the whole
+  set is replaced by another writer, then closed when running pastes are finished.
 - `Write(f, b)` is now `WriteAll(Item{f, b})`. One code path, so a single-format
   write cannot drift from a multi-format one.
 

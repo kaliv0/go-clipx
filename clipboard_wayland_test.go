@@ -94,7 +94,7 @@ func TestWaylandReadText(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond) // let wl-copy acquire selection ownership
 
-	got, err := wlRead(selClipboard, FmtText)
+	got, err := wlRead(context.Background(), selClipboard, FmtText)
 	if err != nil {
 		t.Fatalf("wlRead: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestWaylandWriteText(t *testing.T) {
 	}
 
 	const want = "hello-wayland-write"
-	done, err := wlWrite(selClipboard, FmtText, []byte(want))
+	done, err := wlWrite(context.Background(), selClipboard, FmtText, []byte(want))
 	if err != nil {
 		t.Fatalf("wlWrite: %v", err)
 	}
@@ -153,8 +153,12 @@ func TestWaylandWatch(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	ch := wlWatch(ctx, selClipboard, FmtText)
+	defer func() {
+		cancel()
+		for range ch { // it must not run into later tests
+		}
+	}()
 	time.Sleep(300 * time.Millisecond) // let the watcher connect and baseline
 
 	for _, want := range []string{"wl-watch-1", "wl-watch-2"} {
@@ -168,7 +172,7 @@ func TestWaylandWatch(t *testing.T) {
 				if !ok {
 					t.Fatal("watch channel closed unexpectedly")
 				}
-				if strings.TrimRight(string(got), "\n") == want {
+				if strings.TrimRight(string(got.Bytes), "\n") == want {
 					goto next
 				}
 				// stale value from an earlier change; keep draining

@@ -11,6 +11,7 @@ package clipx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image/png"
 	"runtime"
 	"strings"
@@ -90,7 +91,7 @@ func initialize() error { return nil }
 // drains it. Every pasteboard operation runs inside one: accessors such as
 // -dataForType: and +[NSData dataWithBytes:length:] return autoreleased
 // objects, but these goroutines run on arbitrary OS threads with no pool of
-// their own, so without draining the objects leak — notably in the per-second
+// their own, so without draining the objects leak — notably in the
 // poll loops driven by write and watch. Use as: defer newAutoreleasePool()().
 //
 // An autorelease pool is thread-local and must be drained on the same OS
@@ -330,40 +331,51 @@ func writeAll(ctx context.Context, sel selection, items []Item, loops int) (<-ch
 	return changed, nil
 }
 
-func watch(ctx context.Context, sel selection, t Format) <-chan []byte {
+func watch(ctx context.Context, sel selection, t Format) <-chan Data {
 	if sel == selPrimary {
 		// No primary selection on macOS: nothing will ever be delivered, so say
 		// so by closing rather than leaving the caller waiting.
-		recv := make(chan []byte)
+		recv := make(chan Data)
 		close(recv)
 		return recv
 	}
-	recv := make(chan []byte, 1)
-	// not sure if we are too slow or the user too fast :)
-	ti := time.NewTicker(time.Second)
+	recv := make(chan Data, 1)
 	lastCount := clipboard_change_count()
 	go func() {
-		defer ti.Stop()
+		defer close(recv)
+		emptyCount := lastCount
 		for {
 			select {
 			case <-ctx.Done():
-				close(recv)
 				return
-			case <-ti.C:
-				this := clipboard_change_count()
-				if lastCount != this {
-					b, _ := Read(ctx, t, withSelection(sel)) // a failed read is nothing new to report
-					if b == nil {
-						continue
-					}
-					select {
-					case recv <- b:
-						lastCount = this
-					case <-ctx.Done():
-						close(recv)
-						return
-					}
+			// not sure if we are too slow or the user too fast :)
+			case <-time.After(watchInterval):
+			}
+			this := clipboard_change_count()
+			if this == lastCount {
+				continue
+			}
+			b, err := Read(ctx, t, withSelection(sel))
+			if errors.Is(err, ErrNoData) {
+				// An app clears the pasteboard before it writes, so look twice before giving up.
+				if this == emptyCount {
+					lastCount = this
 				}
+				emptyCount = this
+				continue
+			}
+			if err != nil {
+				continue // a failed read is nothing new to report
+			}
+			d := Data{Format: t, Bytes: b, Sensitive: sensitiveOrUnknown(ctx, sel)}
+			if clipboard_change_count() != this {
+				d.Sensitive = true // the answer may be about newer content
+			}
+			lastCount = this
+			select {
+			case recv <- d:
+			case <-ctx.Done():
+				return
 			}
 		}
 	}()

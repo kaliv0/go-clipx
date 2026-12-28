@@ -10,6 +10,7 @@ package clipx
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -30,6 +31,9 @@ import (
 func TestClipboardTargetsReflectWrittenFormat(t *testing.T) {
 	if _, err := exec.LookPath("xclip"); err != nil {
 		t.Skip("xclip not found; skipping TARGETS regression test")
+	}
+	if os.Getenv("DISPLAY") == "" {
+		t.Skip("xclip needs an X display")
 	}
 	if err := Init(); err != nil {
 		t.Skipf("clipboard unavailable: %v", err)

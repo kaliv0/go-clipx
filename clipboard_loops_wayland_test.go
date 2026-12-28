@@ -10,6 +10,7 @@ package clipx
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"testing"
@@ -33,11 +34,11 @@ func TestWaylandLoopsDropsAfterServing(t *testing.T) {
 
 	// A private MIME type, so a Watch still winding down from an earlier test
 	// cannot consume the one serve under test: every receive is a serve, and
-	// this package's own watchers read the built-in formats once a second.
+	// this package's own watchers read the built-in formats on every change.
 	const mime = "application/x.golang-design.clipboard-wl-loops"
 
 	secret := []byte("pasted once, then gone")
-	if _, err := wlWriteAll(selClipboard, []Item{{Format: Register(mime), Bytes: secret}}, 1); err != nil {
+	if _, err := wlWriteAll(context.Background(), selClipboard, []Item{{Format: Register(mime), Bytes: secret}}, 1); err != nil {
 		t.Fatalf("wlWriteAll with a serve limit: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)
