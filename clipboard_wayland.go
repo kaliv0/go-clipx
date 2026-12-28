@@ -713,7 +713,7 @@ func (w *wlConn) supportsPrimary() bool { return w.primary }
 // when the selection is replaced (the source's cancelled event) or the
 // connection ends, matching the package Write contract.
 func wlWrite(ctx context.Context, sel selection, t Format, data []byte) (<-chan struct{}, error) {
-	return wlWriteAll(ctx, sel, []Item{{Format: t, Bytes: data}}, 0)
+	return wlWriteAll(ctx, sel, []Item{{Format: t, Bytes: data}})
 }
 
 // wlMIMEsFor returns the MIME types a format is advertised under. The built-ins
@@ -739,7 +739,7 @@ func wlMIMEsFor(t Format) ([]string, bool) {
 // serves whichever one a requestor names (#151). One source carries the whole
 // set, so the selection is replaced by all of them at once; a source per item
 // would instead have each set_selection cancel the last.
-func wlWriteAll(ctx context.Context, sel selection, items []Item, loops int) (<-chan struct{}, error) {
+func wlWriteAll(ctx context.Context, sel selection, items []Item) (<-chan struct{}, error) {
 	var mimes []string
 	// data maps each advertised MIME type to the bytes to serve for it. The
 	// first item claiming a type keeps it, matching the caller's ordering.
@@ -843,14 +843,6 @@ func wlWriteAll(ctx context.Context, sel selection, items []Item, loops int) (<-
 				return
 			case obj == sourceID && op == srcEvtSend:
 				wlServeSend(w, body, data)
-				if loops > 0 {
-					loops--
-					if loops == 0 {
-						// Served enough: the deferred Close drops the source,
-						// which clears the selection (#22).
-						return
-					}
-				}
 			case obj == sourceID && op == srcEvtCancelled:
 				return
 			}

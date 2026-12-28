@@ -34,7 +34,7 @@ Register(mime string) Format
 ```
 
 - Formats: `FmtText` (UTF-8), `FmtImage` (PNG), `FmtFiles` (`text/uri-list`), or a token from `Register`.
-- Options: `FromPrimary()` and `Loops(n)`, both for X11 and Wayland only.
+- Options: `FromPrimary()`, for X11 and Wayland only.
 
 ## Rules
 
@@ -46,7 +46,6 @@ Register(mime string) Format
 - Skip content marked by `Sensitive` or `Data.Sensitive` when storing or syncing the clipboard. `Watch` sets `Data.Sensitive` to true when it cannot tell: the check failed three times (X11), or the copy was replaced or gone before the check (X11, macOS). `Sensitive` returns the error instead, so treat an error as sensitive. Apps that do not list their formats count as not sensitive.
 - `Watch` does not report content that is there when it starts. Native Wayland reports changes as they happen, X11 and macOS are checked every 250 ms. A lost Wayland connection, or one on which a read failed, is replaced about once a second. The channel closes when `ctx` is done, or at once if the first connection fails.
 - On Linux a read or write stops with `ErrUnavailable` at the deadline of `ctx`, after 2 seconds without an answer or new data, or after 10 seconds in total. Both limits are provisional and may change. Canceling `ctx` during a call returns `context.Canceled`. `Formats` returns an empty list instead of these errors. Other calls wait while one runs, and these limits and `ctx` do not cover that wait.
-- `Loops` is ignored on macOS, so it does not clear a secret there.
 
 ## Common mistakes
 

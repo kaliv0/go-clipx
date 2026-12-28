@@ -380,20 +380,20 @@ func TestFakeWaylandEarlyPaste(t *testing.T) {
 	var changed <-chan struct{}
 	within(t, 3*time.Second, "Write", func() {
 		var err error
-		if changed, err = Write(context.Background(), FmtText, big, Loops(1)); err != nil {
+		if changed, err = Write(context.Background(), FmtText, big); err != nil {
 			t.Error(err)
 		}
 	})
 	within(t, 3*time.Second, "pastes", func() {
-		if b, _ := io.ReadAll(<-pastes); !bytes.Equal(b, big) {
-			t.Errorf("first paste got %d bytes, want %d", len(b), len(big))
+		for range 2 {
+			if b, _ := io.ReadAll(<-pastes); !bytes.Equal(b, big) {
+				t.Errorf("paste got %d bytes, want %d", len(b), len(big))
+			}
 		}
-		// Loops(1) is used up, so the second one ends empty.
-		if b, _ := io.ReadAll(<-pastes); len(b) != 0 {
-			t.Errorf("second paste got %d bytes, want 0", len(b))
-		}
-		<-changed
 	})
+	src := <-f.sources
+	src.w.request(src.id, srcEvtCancelled, nil)
+	within(t, 3*time.Second, "overwrite signal", func() { <-changed })
 }
 
 func TestFakeWaylandEarlyCancelled(t *testing.T) {

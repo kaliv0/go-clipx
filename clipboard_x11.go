@@ -163,11 +163,6 @@ func x11SelectEvents(window, mask uint32) []byte {
 	return binary.LittleEndian.AppendUint32(b, mask)
 }
 
-// x11DestroyWindow builds a DestroyWindow request.
-func x11DestroyWindow(window uint32) []byte {
-	return binary.LittleEndian.AppendUint32([]byte{4, 0, 2, 0}, window)
-}
-
 // x11PropertyNotify decodes a PropertyNotify event.
 func x11PropertyNotify(p x11wire.Packet) (prop x11Property, deleted bool) {
 	return x11Property{
@@ -665,7 +660,7 @@ func x11TargetFor(t Format) (string, bool) {
 
 // x11WritePayloads resolves items to their selection targets and takes
 // ownership serving all of them. It is the X11 half of writeAll.
-func x11WritePayloads(ctx context.Context, sel selection, items []Item, loops int) (<-chan struct{}, error) {
+func x11WritePayloads(ctx context.Context, sel selection, items []Item) (<-chan struct{}, error) {
 	payloads := make([]x11Payload, 0, len(items))
 	// Two different tokens can resolve to the same target — FmtImage and
 	// Register("image/png") are both image/png — and TARGETS should advertise
@@ -682,7 +677,7 @@ func x11WritePayloads(ctx context.Context, sel selection, items []Item, loops in
 		seen[target] = true
 		payloads = append(payloads, x11Payload{target: target, buf: it.Bytes})
 	}
-	return x11WriteAll(ctx, sel, payloads, loops)
+	return x11WriteAll(ctx, sel, payloads)
 }
 
 // x11Target is one advertised selection target: the atom a requestor asks for,
@@ -707,7 +702,7 @@ type x11Payload struct {
 // It serves requestors until ownership is lost (another writer overwrites it).
 // The returned channel gets its value on that loss and is closed once running
 // transfers are finished, matching the documented contract.
-func x11WriteAll(ctx context.Context, sel selection, payloads []x11Payload, loops int) (<-chan struct{}, error) {
+func x11WriteAll(ctx context.Context, sel selection, payloads []x11Payload) (<-chan struct{}, error) {
 	x, err := x11Connect(ctx)
 	if err != nil {
 		return nil, errUnavailable
@@ -755,7 +750,7 @@ func x11WriteAll(ctx context.Context, sel selection, payloads []x11Payload, loop
 	done := make(chan struct{}, 1)
 	go func() {
 		defer x.Close()
-		x.serveSelection(selAtom, targets, tgts, loops, done)
+		x.serveSelection(selAtom, targets, tgts, done)
 	}()
 	return done, nil
 }
@@ -764,21 +759,16 @@ func x11WriteAll(ctx context.Context, sel selection, payloads []x11Payload, loop
 // a SelectionClear (ownership lost) or a connection error. Large transfers that
 // are still running then are finished first, unless they stall.
 //
-// When loops is positive it also stops after serving the data that many times,
-// dropping ownership so the content is no longer pastable (#22). A request for
-// TARGETS does not count: a normal paste asks what is available and then asks
-// for one of those, so counting metadata would make Loops(1) serve nothing.
-//
-// It sends one value to done as soon as another writer takes the selection, or
-// after the last transfer when loops ran out. It closes done once no transfer is
-// running, so that a program can exit without cutting one off.
-func (x *x11conn) serveSelection(sel, targets uint32, tgts []x11Target, loops int, done chan<- struct{}) {
+// It sends one value to done as soon as another writer takes the selection. It
+// closes done once no transfer is running, so that a program can exit without
+// cutting one off.
+func (x *x11conn) serveSelection(sel, targets uint32, tgts []x11Target, done chan<- struct{}) {
 	signal := sync.OnceFunc(func() { done <- struct{}{} })
 	defer close(done)
 	defer signal()
 
 	owned := true
-	for ; owned || len(x.transfers) > 0 || len(x.pending) > 0; x.dropStalled() {
+	for ; owned || len(x.transfers) > 0; x.dropStalled() {
 		p, err := x.nextEvent()
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			continue
@@ -798,26 +788,10 @@ func (x *x11conn) serveSelection(sel, targets uint32, tgts []x11Target, loops in
 			}
 		case x11wire.EventSelectionRequest:
 			req := p.SelectionRequest()
-			if req.Selection != sel {
+			if req.Selection != sel || !owned {
 				continue
 			}
-			if !owned {
-				x.answerSelectionRequest(req, x11wire.None, nil) // refuses
-				continue
-			}
-			if x.answerSelectionRequest(req, targets, tgts) && loops > 0 {
-				loops--
-				if loops == 0 {
-					// Destroying the window gives up the selection, and unlike
-					// SetSelectionOwner it cannot take it from a newer owner.
-					// Requests sent before that are pending after the round trip.
-					x.send(x11DestroyWindow(x.win))
-					if x.roundTrip(sel) != nil {
-						return
-					}
-					owned = false
-				}
-			}
+			x.answerSelectionRequest(req, targets, tgts)
 		}
 	}
 	// The last reply has been written to the socket but not necessarily
@@ -826,7 +800,10 @@ func (x *x11conn) serveSelection(sel, targets uint32, tgts []x11Target, loops in
 	// SelectionNotify still in flight loses them, and the requestor then waits
 	// for a notify that never comes — which is a read that hangs until its
 	// deadline rather than one that comes back empty.
-	x.roundTrip(sel)
+	x.c.SetReadDeadline(time.Now().Add(x.stall))
+	if seq, err := x.send(x11wire.GetSelectionOwner(sel)); err == nil {
+		x.reply(seq)
+	}
 }
 
 // startTransfer announces a value that does not fit in one request (ICCCM
@@ -902,21 +879,8 @@ func (x *x11conn) dropStalled() {
 	x.c.SetReadDeadline(next)
 }
 
-// roundTrip issues a request that has a reply and waits for it, so everything
-// sent before it has been processed by the server.
-func (x *x11conn) roundTrip(sel uint32) error {
-	x.c.SetReadDeadline(time.Now().Add(x.stall))
-	seq, err := x.send(x11wire.GetSelectionOwner(sel))
-	if err != nil {
-		return err
-	}
-	_, err = x.reply(seq)
-	return err
-}
-
-// answerSelectionRequest replies to one SelectionRequest and reports whether it
-// served the data itself, as opposed to the TARGETS list or a refusal.
-func (x *x11conn) answerSelectionRequest(req x11wire.SelectionRequestEvent, targets uint32, tgts []x11Target) bool {
+// answerSelectionRequest replies to one SelectionRequest.
+func (x *x11conn) answerSelectionRequest(req x11wire.SelectionRequestEvent, targets uint32, tgts []x11Target) {
 	notify := x11wire.SelectionNotify{
 		Time:      req.Time,
 		Requestor: req.Requestor,
@@ -957,7 +921,6 @@ func (x *x11conn) answerSelectionRequest(req x11wire.SelectionRequestEvent, targ
 		}
 	}
 	x.send(x11wire.SendSelectionNotify(notify))
-	return served
 }
 
 // x11SensitiveTarget marks content as sensitive on X11 and Wayland. Its value
@@ -965,8 +928,7 @@ func (x *x11conn) answerSelectionRequest(req x11wire.SelectionRequestEvent, targ
 const x11SensitiveTarget = "x-kde-passwordManagerHint"
 
 // x11Sensitive reports whether the selection advertises the target that marks
-// content as sensitive (see Sensitive). Asking for the targets is not a paste,
-// so it consumes none of a Loops limit.
+// content as sensitive (see Sensitive).
 func x11Sensitive(ctx context.Context, sel selection) (bool, error) {
 	names, err := x11Targets(ctx, sel)
 	if err != nil {

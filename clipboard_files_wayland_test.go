@@ -36,7 +36,7 @@ func TestWaylandFiles(t *testing.T) {
 	paths := []string{"/tmp/a file.txt", "/tmp/ünïcode.txt"}
 	if _, err := wlWriteAll(context.Background(), selClipboard, []Item{
 		{Format: FmtFiles, Bytes: uriListFromPaths(paths)},
-	}, 0); err != nil {
+	}); err != nil {
 		t.Fatalf("wlWriteAll: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)

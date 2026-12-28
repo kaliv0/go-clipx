@@ -270,10 +270,7 @@ const (
 // set replaces the pasteboard together (#151). NSPasteboard is built for this:
 // a generation holds as many types as it is given, and a consumer picks the
 // first it understands.
-func writeAll(ctx context.Context, sel selection, items []Item, loops int) (<-chan struct{}, error) {
-	// loops is ignored: this platform's clipboard is a store the OS serves, so
-	// no paste request ever reaches this process to be counted (see Loops).
-	_ = loops
+func writeAll(ctx context.Context, sel selection, items []Item) (<-chan struct{}, error) {
 	if sel == selPrimary {
 		// This platform has no primary selection. Refusing is deliberate:
 		// writing to the ordinary clipboard instead would destroy whatever the

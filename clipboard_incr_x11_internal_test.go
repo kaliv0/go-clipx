@@ -10,7 +10,6 @@ import (
 	"net"
 	"os/exec"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,9 +27,9 @@ func incrData(n int) []byte {
 	return b
 }
 
-func incrWrite(t *testing.T, sel selection, data []byte, loops int) <-chan struct{} {
+func incrWrite(t *testing.T, sel selection, data []byte) <-chan struct{} {
 	t.Helper()
-	changed, err := x11WriteAll(context.Background(), sel, []x11Payload{{incrTarget, data}}, loops)
+	changed, err := x11WriteAll(context.Background(), sel, []x11Payload{{incrTarget, data}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +147,7 @@ func TestX11LargeRoundTrip(t *testing.T) {
 	for _, sel := range []selection{selClipboard, selPrimary} {
 		for _, n := range []int{limit, limit + 1, 2 * limit, 300_000, 1<<20 + 1, 5_000_000} {
 			want := incrData(n)
-			incrWrite(t, sel, want, 0)
+			incrWrite(t, sel, want)
 			incrRead(t, sel, want)
 		}
 	}
@@ -165,7 +164,7 @@ func TestX11LargeXclip(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 
-			incrWrite(t, sel, want, 0)
+			incrWrite(t, sel, want)
 			got, err := exec.CommandContext(ctx, "xclip", "-selection", name, "-t", incrTarget, "-o").Output()
 			incrCompare(t, got, err, want)
 
@@ -186,7 +185,7 @@ func TestX11LargeXclip(t *testing.T) {
 func TestX11ConcurrentTransfers(t *testing.T) {
 	x11Ready(t)
 	large, small := incrData(2_000_000), []byte("small")
-	if _, err := x11WriteAll(context.Background(), selClipboard, []x11Payload{{incrTarget, large}, {"UTF8_STRING", small}}, 0); err != nil {
+	if _, err := x11WriteAll(context.Background(), selClipboard, []x11Payload{{incrTarget, large}, {"UTF8_STRING", small}}); err != nil {
 		t.Fatal(err)
 	}
 	stalled, gone := incrConn(t), incrConn(t)
@@ -220,7 +219,7 @@ func TestX11TransfersToOneWindow(t *testing.T) {
 	x11Ready(t)
 	a, b := incrData(1_000_000), incrData(600_000)
 	const second = incrTarget + "-2"
-	if _, err := x11WriteAll(context.Background(), selClipboard, []x11Payload{{incrTarget, a}, {second, b}}, 0); err != nil {
+	if _, err := x11WriteAll(context.Background(), selClipboard, []x11Payload{{incrTarget, a}, {second, b}}); err != nil {
 		t.Fatal(err)
 	}
 	x := incrConn(t)
@@ -262,35 +261,15 @@ func TestX11TransfersToOneWindow(t *testing.T) {
 	incrCompare(t, got[props[1]], nil, b)
 }
 
-func TestX11LoopsCountsLargeTransferOnce(t *testing.T) {
-	x11Ready(t)
-	want := incrData(2_000_000)
-	changed := incrWrite(t, selClipboard, want, 2)
-	incrRead(t, selClipboard, want)
-
-	x := incrConn(t)
-	prop := incrStart(t, x) // the last serve, still running
-	if got, err := x11Read(context.Background(), selClipboard, incrTarget); got != nil || err != nil {
-		t.Fatalf("read after the last serve = %d bytes, %v, want nothing", len(got), err)
-	}
-	select {
-	case <-changed:
-		t.Fatal("the channel fired before the last transfer was done")
-	default:
-	}
-	incrFinish(t, x, prop, want)
-	fired(t, changed, 5*time.Second)
-}
-
 func TestX11OwnershipLostDuringTransfer(t *testing.T) {
 	x11Ready(t)
 	old, replacement := incrData(2_000_000), []byte("newer")
-	changed := incrWrite(t, selClipboard, old, 0)
+	changed := incrWrite(t, selClipboard, old)
 	x := incrConn(t)
 	owner := selectionOwner(t, x)
 	prop := incrStart(t, x)
 
-	newer := incrWrite(t, selClipboard, replacement, 0)
+	newer := incrWrite(t, selClipboard, replacement)
 	fired(t, changed, time.Second)
 	incrRead(t, selClipboard, replacement)
 	select {
@@ -315,26 +294,20 @@ func TestX11StalledTransferIsDropped(t *testing.T) {
 	x11Ready(t)
 	setStallTimeout(t, 300*time.Millisecond)
 	for _, disappears := range []bool{false, true} {
-		for _, loops := range []int{0, 1} {
-			changed := incrWrite(t, selClipboard, incrData(1_000_000), loops)
-			observer, requestor := incrConn(t), incrConn(t)
-			owner := selectionOwner(t, observer)
-			prop := incrStart(t, requestor)
-			if _, _, err := requestor.takeProperty(prop); err != nil {
-				t.Fatal(err)
-			}
-			if disappears {
-				requestor.Close()
-			}
-			if loops == 0 {
-				incrWrite(t, selClipboard, []byte("newer"), 0)
-				fired(t, changed, 200*time.Millisecond) // before the stall limit
-			} else {
-				fired(t, changed, 3*time.Second)
-			}
-			closed(t, changed, 3*time.Second)
-			waitWindowGone(t, observer, owner)
+		changed := incrWrite(t, selClipboard, incrData(1_000_000))
+		observer, requestor := incrConn(t), incrConn(t)
+		owner := selectionOwner(t, observer)
+		prop := incrStart(t, requestor)
+		if _, _, err := requestor.takeProperty(prop); err != nil {
+			t.Fatal(err)
 		}
+		if disappears {
+			requestor.Close()
+		}
+		incrWrite(t, selClipboard, []byte("newer"))
+		fired(t, changed, 200*time.Millisecond) // before the stall limit
+		closed(t, changed, 3*time.Second)
+		waitWindowGone(t, observer, owner)
 	}
 }
 
@@ -455,6 +428,9 @@ func TestX11LateAnswerToEarlierRead(t *testing.T) {
 	var old *x11conn
 	var oldReq x11wire.SelectionRequestEvent
 	fakeOwner(t, func(x *x11conn, req x11wire.SelectionRequestEvent) {
+		if target, _ := x.intern(incrTarget); req.Target != target {
+			return // another program
+		}
 		old, oldReq = x, req
 		close(asked)
 	}, func(*x11conn) {})
@@ -499,7 +475,7 @@ func incrAbandon(t *testing.T, x *x11conn) (prop uint32) {
 func TestX11AbandonedTransferSameOwner(t *testing.T) {
 	x11Ready(t)
 	large, small := incrData(1_000_000), []byte("small")
-	if _, err := x11WriteAll(context.Background(), selClipboard, []x11Payload{{incrTarget, large}, {"UTF8_STRING", small}}, 0); err != nil {
+	if _, err := x11WriteAll(context.Background(), selClipboard, []x11Payload{{incrTarget, large}, {"UTF8_STRING", small}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, target := range []string{"UTF8_STRING", "TARGETS"} {
@@ -524,10 +500,10 @@ func TestX11AbandonedTransferNewOwner(t *testing.T) {
 	x11Ready(t)
 	old, newer := incrData(1_000_000), bytes.Repeat([]byte("new"), 300_000)
 	for range 10 {
-		incrWrite(t, selClipboard, old, 0)
+		incrWrite(t, selClipboard, old)
 		x := incrConn(t)
 		incrAbandon(t, x)
-		incrWrite(t, selClipboard, newer, 0)
+		incrWrite(t, selClipboard, newer)
 		incrFinish(t, x, incrStart(t, x), newer)
 	}
 }
@@ -537,7 +513,7 @@ func TestX11AbandonedTransferNewOwner(t *testing.T) {
 func TestX11LateDeletionAfterSmallAnswer(t *testing.T) {
 	x11Ready(t)
 	large, small := incrData(1_000_000), []byte("small")
-	if _, err := x11WriteAll(context.Background(), selClipboard, []x11Payload{{incrTarget, large}, {"UTF8_STRING", small}}, 0); err != nil {
+	if _, err := x11WriteAll(context.Background(), selClipboard, []x11Payload{{incrTarget, large}, {"UTF8_STRING", small}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, target := range []string{"UTF8_STRING", "TARGETS"} {
@@ -562,7 +538,7 @@ func TestX11TransferAcrossSequenceWrap(t *testing.T) {
 	x11Ready(t)
 	setStallTimeout(t, 20*time.Second)
 	large := incrData(1_000_000)
-	incrWrite(t, selClipboard, large, 0)
+	incrWrite(t, selClipboard, large)
 	x, other := incrConn(t), incrConn(t)
 	prop := incrStart(t, x)
 
@@ -588,7 +564,7 @@ func TestX11TransferAcrossSequenceWrap(t *testing.T) {
 func TestX11ImmediateRequestsAgain(t *testing.T) {
 	x11Ready(t)
 	want := incrData(1_000_000)
-	incrWrite(t, selClipboard, want, 0)
+	incrWrite(t, selClipboard, want)
 	x := incrConn(t)
 	for range 3 {
 		incrStart(t, x)
@@ -645,7 +621,7 @@ func TestX11SlowRequestor(t *testing.T) {
 	x11Ready(t)
 	setStallTimeout(t, 300*time.Millisecond)
 	want := incrData(1_000_000)
-	incrWrite(t, selClipboard, want, 0)
+	incrWrite(t, selClipboard, want)
 	x := incrConn(t)
 	prop := incrStart(t, x)
 	var got []byte
@@ -675,40 +651,13 @@ func TestX11SlowRequestor(t *testing.T) {
 	incrCompare(t, got, nil, want)
 }
 
-func TestX11LoopsWithParallelReads(t *testing.T) {
-	x11Ready(t)
-	for _, n := range []int{10, 1_000_000} {
-		want := incrData(n)
-		changed := incrWrite(t, selClipboard, want, 1)
-		var wg sync.WaitGroup
-		var served atomic.Int32
-		for range 12 {
-			wg.Go(func() {
-				start := time.Now()
-				got, err := x11Read(context.Background(), selClipboard, incrTarget)
-				if got != nil {
-					served.Add(1)
-					incrCompare(t, got, err, want)
-				} else if took := time.Since(start); err != nil || took > 2*time.Second {
-					t.Errorf("refused read = %v after %v, want no error at once", err, took)
-				}
-			})
-		}
-		wg.Wait()
-		if served.Load() != 1 {
-			t.Errorf("%d reads of %d bytes got the data, want 1", served.Load(), n)
-		}
-		fired(t, changed, 5*time.Second)
-	}
-}
-
 // TestX11ChannelAfterConnectionError checks that a lost X server ends the channel too.
 func TestX11ChannelAfterConnectionError(t *testing.T) {
 	client, server := net.Pipe()
 	x := &x11conn{c: client, r: bufio.NewReader(client), stall: time.Second}
 	server.Close()
 	done := make(chan struct{}, 1)
-	x.serveSelection(1, 2, nil, 0, done) // returns although nobody reads done
+	x.serveSelection(1, 2, nil, done) // returns although nobody reads done
 	fired(t, done, time.Second)
 	closed(t, done, time.Second)
 }

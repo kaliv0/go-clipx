@@ -444,8 +444,8 @@ func TestNoHookLeftOnContext(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fails := start(t)
 			for call, fn := range ioCalls {
+				fails := start(t) // a Write leaves no text for a later Read
 				ctx := &hookCtx{Context: context.Background()}
 				if err := fn(ctx); (err != nil) != fails {
 					t.Errorf("%s = %v", call, err)
@@ -489,14 +489,14 @@ func TestX11ServerStopsReading(t *testing.T) {
 }
 
 // serveOnPipe serves data to a paste request from the returned server end.
-func serveOnPipe(t *testing.T, stall time.Duration, data []byte) (server net.Conn, done chan struct{}) {
+func serveOnPipe(t *testing.T, stall time.Duration, maxData int, data []byte) (server net.Conn, done chan struct{}) {
 	t.Helper()
 	client, server := net.Pipe()
 	t.Cleanup(func() { client.Close(); server.Close() })
-	x := &x11conn{c: client, r: bufio.NewReader(client), stall: stall, maxData: len(data),
+	x := &x11conn{c: client, r: bufio.NewReader(client), stall: stall, maxData: maxData,
 		transfers: map[x11Property]*x11Transfer{}}
 	done = make(chan struct{}, 1)
-	go x.serveSelection(1, 2, []x11Target{{3, data}}, 0, done)
+	go x.serveSelection(1, 2, []x11Target{{3, data}}, done)
 	request := make([]byte, 32)
 	request[0] = x11wire.EventSelectionRequest
 	for i, v := range []uint32{0, 0, 100, 1, 3, 4} { // time, owner, requestor, selection, target, property
@@ -509,7 +509,7 @@ func serveOnPipe(t *testing.T, stall time.Duration, data []byte) (server net.Con
 }
 
 func TestX11ServeToStoppedServer(t *testing.T) {
-	_, done := serveOnPipe(t, 50*time.Millisecond, make([]byte, 200_000))
+	_, done := serveOnPipe(t, 50*time.Millisecond, 200_000, make([]byte, 200_000))
 	fired(t, done, time.Second)
 	closed(t, done, time.Second)
 }
@@ -517,7 +517,7 @@ func TestX11ServeToStoppedServer(t *testing.T) {
 func TestX11ServeToSlowServer(t *testing.T) {
 	const stall = 400 * time.Millisecond
 	data := incrData(100_000)
-	server, done := serveOnPipe(t, stall, data)
+	server, done := serveOnPipe(t, stall, len(data), data)
 	timed(t, stall*5/4, 20*time.Second, func() {
 		got := make([]byte, 24+len(data)+44) // ChangeProperty and SendEvent
 		for rest := got; len(rest) > 0; {
@@ -538,6 +538,55 @@ func TestX11ServeToSlowServer(t *testing.T) {
 		t.Error("ownership lost after a slow paste")
 	default:
 	}
+}
+
+// TestX11NoNewPasteAfterOverwrite forges a request after the content was
+// replaced, while a large paste of it is still running.
+func TestX11NoNewPasteAfterOverwrite(t *testing.T) {
+	server, done := serveOnPipe(t, time.Second, 4, []byte("password"))
+	event := func(code byte, seq uint16, fields ...uint32) {
+		t.Helper()
+		b := make([]byte, 32)
+		b[0] = code
+		binary.LittleEndian.PutUint16(b[2:], seq)
+		for i, v := range fields {
+			binary.LittleEndian.PutUint32(b[4+4*i:], v)
+		}
+		if _, err := server.Write(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(n int) []byte {
+		t.Helper()
+		b := make([]byte, n)
+		server.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := io.ReadFull(server, b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	read(16 + 28 + 44)                               // ChangeWindowAttributes, ChangeProperty with INCR, SendEvent
+	event(x11EventPropertyNotify, 2, 100, 4, 0, 0)   // the INCR property is written
+	event(x11wire.EventSelectionClear, 3, 0, 100, 1) // another program copied
+	fired(t, done, time.Second)
+	event(x11wire.EventSelectionRequest, 3, 0, 0, 200, 1, 3, 4)
+	server.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if n, _ := server.Read(make([]byte, 1)); n > 0 {
+		t.Fatal("a request after the overwrite was answered")
+	}
+
+	for i, want := range []string{"pass", "word", ""} {
+		event(x11EventPropertyNotify, uint16(3+i), 100, 4, 0, x11PropertyDeleted)
+		if chunk := read(24 + len(want)); string(chunk[24:]) != want {
+			t.Fatalf("chunk = %q, want %q", chunk[24:], want)
+		}
+		if want != "" {
+			event(x11EventPropertyNotify, uint16(4+i), 100, 4, 0, 0)
+		}
+	}
+	read(16 + 8) // ChangeWindowAttributes, GetSelectionOwner
+	server.Close()
+	closed(t, done, time.Second)
 }
 
 // TestX11OwnershipOutlivesLimits checks that neither the limits nor the ctx of
@@ -566,7 +615,7 @@ func TestX11WriteOutlivesLimits(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
 	defer cancel()
 	want := incrData(1_000_000)
-	changed, err := x11WriteAll(ctx, selClipboard, []x11Payload{{incrTarget, want}}, 0)
+	changed, err := x11WriteAll(ctx, selClipboard, []x11Payload{{incrTarget, want}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -177,12 +177,12 @@ func read(ctx context.Context, sel selection, t Format) (buf []byte, err error) 
 	return buf, ioError(ctx, err)
 }
 
-func writeAll(ctx context.Context, sel selection, items []Item, loops int) (<-chan struct{}, error) {
+func writeAll(ctx context.Context, sel selection, items []Item) (<-chan struct{}, error) {
 	if useWayland {
-		changed, err := wlWriteAll(ctx, sel, items, loops)
+		changed, err := wlWriteAll(ctx, sel, items)
 		return changed, ioError(ctx, err)
 	}
-	changed, err := x11WritePayloads(ctx, sel, items, loops)
+	changed, err := x11WritePayloads(ctx, sel, items)
 	return changed, ioError(ctx, err)
 }
 

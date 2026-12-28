@@ -22,7 +22,7 @@ go get github.com/kaliv0/go-clipx
 
 On Linux, Wayland is used when the compositor offers `ext-data-control-v1` or `wlr-data-control-unstable-v1`, and X11 (or XWayland) otherwise.
 
-Removed from upstream: Windows, Android, iOS, the browser, the BSDs, the no-Cgo stub for other platforms, and the `gclip-gui` demo. The package does not compile on other platforms.
+Removed from upstream: Windows, Android, iOS, the browser, the BSDs, the no-Cgo stub for other platforms, the `gclip-gui` demo, and the `Loops` option. The package does not compile on other platforms.
 
 ## Quick start
 
@@ -135,15 +135,12 @@ for data := range clipx.Watch(ctx, clipx.FmtText) {
 
 ## Options
 
-Both work only on X11 and Wayland.
+`FromPrimary` works only on X11 and Wayland.
 
 ```go
 // The primary selection: selected with the mouse, pasted with the middle button.
 // Returns ErrUnsupported on macOS and on Wayland compositors without primary selection support.
 sel, err := clipx.Read(ctx, clipx.FmtText, clipx.FromPrimary())
-
-// Dropped after one paste. Ignored on macOS, so it does not clear a secret there.
-clipx.Write(ctx, clipx.FmtText, password, clipx.Loops(1))
 ```
 
 ## Cheat sheet

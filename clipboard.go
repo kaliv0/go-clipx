@@ -93,8 +93,7 @@ marks the copy as sensitive.
 
 X11 and Wayland have a second clipboard, the primary selection: whatever was
 last selected with the mouse, pasted with the middle button. Pass FromPrimary
-to any call to use it. Loops removes a write after it has been pasted a given
-number of times. Both work only on X11 and Wayland.
+to any call to use it. It works only on X11 and Wayland.
 
 Init chooses the backend by itself: Wayland when WAYLAND_DISPLAY is set and the
 compositor offers a data-control protocol (ext-data-control-v1 or
@@ -157,9 +156,6 @@ type config struct {
 	// caller gave them.
 	formats []Format
 	items   []Item
-	// loops limits how many times a write is served before the data is
-	// dropped; zero means unlimited.
-	loops int
 }
 
 // selection names one of the two clipboards X11 and Wayland provide.
@@ -202,34 +198,6 @@ func FromPrimary() Option { return optionFunc(func(c *config) { c.sel = selPrima
 // poll the ordinary clipboard while claiming to watch the primary selection,
 // and deliver the wrong clipboard's data.
 func withSelection(sel selection) Option { return optionFunc(func(c *config) { c.sel = sel }) }
-
-// Loops limits how many times the written data is handed to a pasting
-// application before it is dropped from the clipboard. It is how you put a
-// secret on the clipboard and have it disappear once it has been pasted:
-//
-//	clipx.Write(ctx, clipx.FmtText, password, clipx.Loops(1))
-//
-// Read this part first: Loops works on X11 and Wayland only, and is silently
-// ignored on macOS. It is therefore not a way to clear a secret from a macOS
-// clipboard — there the data stays until something else replaces it.
-//
-// The difference is in the platforms, not in this package. On X11 and Wayland a
-// writer owns the selection and personally answers every paste request, so it
-// can count them and give up ownership. On macOS a write copies the bytes into
-// an OS-owned store and returns; no request ever comes back to this process, so
-// there is nothing to count and nothing to withdraw.
-//
-// A serve is one delivery of the data to a requestor, not one paste: an
-// application that asks for several formats in one paste consumes one loop per
-// format. Asking which formats are available does not consume any. A count of
-// zero or less means unlimited, which is the default.
-//
-// Every reader counts, including this program. A Read in this process consumes a
-// serve like anyone else's, and so does each poll of a Watch on the same format
-// — so a Watch running alongside a Loops(1) write will usually be the one that
-// consumes it. Watch a different format, or do not watch while a serve-limited
-// write is outstanding.
-func Loops(n int) Option { return optionFunc(func(c *config) { c.loops = n }) }
 
 // newConfig folds the options into a config.
 func newConfig(opts []Option) *config {
@@ -343,10 +311,9 @@ func Read(ctx context.Context, t Format, opts ...Option) ([]byte, error) {
 //
 // The data is on the clipboard as soon as Write returns. The returned channel
 // is optional. It receives one value when something else later replaces the
-// clipboard, or when a Loops limit drops the data. It is closed when the pastes
-// still running at that point are finished, which on X11 can be later. If
-// nothing ever replaces the data, neither happens, so do not wait on it to
-// learn that the write finished.
+// clipboard. It is closed when the pastes still running at that point are
+// finished, which on X11 can be later. If nothing ever replaces the data,
+// neither happens, so do not wait on it to learn that the write finished.
 //
 // A program that only serves the data and then exits should wait for the close,
 // or it can cut off a large paste:
@@ -363,8 +330,7 @@ func Read(ctx context.Context, t Format, opts ...Option) ([]byte, error) {
 // compositor does not answer in time (see Read), Write fails and the clipboard
 // may be left empty.
 //
-// Pass FromPrimary to write the primary selection instead, or Loops to limit
-// how many times the data is pasted.
+// Pass FromPrimary to write the primary selection instead.
 func Write(ctx context.Context, t Format, buf []byte, opts ...Option) (<-chan struct{}, error) {
 	return WriteAll(ctx, append([]Option{Item{Format: t, Bytes: buf}}, opts...)...)
 }
@@ -410,8 +376,7 @@ func (i Item) apply(c *config) { c.items = append(c.items, i) }
 // are finished. Given no items, WriteAll does nothing and returns a nil channel
 // and a nil error. It can fail partway for the same reasons as Write.
 //
-// Pass FromPrimary to publish to the primary selection instead, or Loops to
-// limit how many times the set is served.
+// Pass FromPrimary to publish to the primary selection instead.
 func WriteAll(ctx context.Context, opts ...Option) (<-chan struct{}, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -426,7 +391,7 @@ func WriteAll(ctx context.Context, opts ...Option) (<-chan struct{}, error) {
 		return nil, nil
 	}
 
-	changed, err := writeAll(ctx, c.sel, items, c.loops)
+	changed, err := writeAll(ctx, c.sel, items)
 	if err != nil {
 		if debug {
 			fmt.Fprintf(os.Stderr, "write to clipboard err: %v\n", err)

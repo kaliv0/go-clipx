@@ -208,7 +208,7 @@ Net effect: Linux compiles the **same pure-Go files** under `CGO_ENABLED=1` and
 - **BSD (#55).** The pure-Go X11 backend is OS-agnostic; a later change can widen
   the build tag to `(linux || freebsd || openbsd || netbsd) && !android` and
   retire `clipboard_bsd.c` too. Deliberately deferred to keep this PR scoped.
-- **PRIMARY selection (#67/#22)** and **INCR** (below) were left for later and are
+- **PRIMARY selection (#67)** and **INCR** (below) were left for later and are
   implemented now.
 
 ## 9. Testing & CI
@@ -286,7 +286,7 @@ BSDs.
 - `clipboard_nocgo.go` build tag updated to exclude Linux/BSD; CGO=0 round-trip
   tests un-skipped in CI.
 - **INCR / PRIMARY remain unimplemented**, matching the old C behavior (no
-  regression) — still follow-ups (#67/#22). *(Both are implemented now.)*
+  regression) — still follow-ups (#67). *(Both are implemented now.)*
 
 **Deviations from the design:**
 - **The codec became its own module.** The spec proposed an in-repo

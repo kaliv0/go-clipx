@@ -121,6 +121,19 @@ func TestClipboard(t *testing.T) {
 	})
 }
 
+// TestClipboardRepeatedReads checks that a write can be pasted any number of times.
+func TestClipboardRepeatedReads(t *testing.T) {
+	skipWithoutClipboard(t)
+
+	want := []byte("stays put")
+	clipx.Write(context.TODO(), clipx.FmtText, want)
+	for i := range 3 {
+		if got, _ := clipx.Read(context.TODO(), clipx.FmtText); !bytes.Equal(got, want) {
+			t.Fatalf("read %d = %q, want %q", i, got, want)
+		}
+	}
+}
+
 func TestClipboardMultipleWrites(t *testing.T) {
 	skipWithoutClipboard(t)
 

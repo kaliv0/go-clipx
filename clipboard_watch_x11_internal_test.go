@@ -418,13 +418,17 @@ func TestX11WatchOneShotOwner(t *testing.T) {
 	old := useWayland
 	useWayland = false
 	t.Cleanup(func() { useWayland = old })
-	html := Register("application/x.clipx-one-shot")
-	ch := startWatch(t, html)
+	const mime = "application/x.clipx-one-shot"
+	ch := startWatch(t, Register(mime))
 	for range 3 {
-		if _, err := WriteAll(context.Background(), Item{html, []byte("password")},
-			Item{Register(x11SensitiveTarget), []byte("secret")}, Loops(1)); err != nil {
-			t.Fatal(err)
-		}
+		fakeOwner(t, func(x *x11conn, req x11wire.SelectionRequestEvent) {
+			if target, _ := x.intern(mime); req.Target != target {
+				return // another program
+			}
+			// Given up before the answer, so that nothing can be read after it.
+			x.send(x11wire.SetSelectionOwner(x11wire.None, req.Selection, x11wire.CurrentTime))
+			fakeAnswer(x, req, req.Target, 8, []byte("password"))
+		}, func(*x11conn) {})
 		within(t, 3*time.Second, "delivery", func() {
 			if d := <-ch; string(d.Bytes) != "password" || !d.Sensitive {
 				t.Errorf("Watch delivered %q, sensitive %v, want password, true", d.Bytes, d.Sensitive)

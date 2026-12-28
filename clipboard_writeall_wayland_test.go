@@ -39,7 +39,7 @@ func TestWaylandWriteAll(t *testing.T) {
 	if _, err := wlWriteAll(context.Background(), selClipboard, []Item{
 		{Format: Register(mime), Bytes: rawCustom},
 		{Format: FmtText, Bytes: plain},
-	}, 0); err != nil {
+	}); err != nil {
 		t.Fatalf("wlWriteAll: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)

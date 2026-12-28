@@ -62,7 +62,7 @@ func TestWaylandSensitiveCopier(t *testing.T) {
 	if os.Getenv("CLIPBOARD_TEST_MARKED") == "1" {
 		items = append(items, Item{Format: Register(x11SensitiveTarget), Bytes: []byte("secret")})
 	}
-	if _, err := wlWriteAll(context.Background(), selClipboard, items, 0); err != nil {
+	if _, err := wlWriteAll(context.Background(), selClipboard, items); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(10 * time.Second)
