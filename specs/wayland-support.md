@@ -102,9 +102,9 @@ The public API is unchanged; the Wayland backend implements the same
   `send(mime, fd)` by writing `buf` to `fd` and closing it. On the `cancelled`
   event (selection replaced) **close the returned channel** — this matches the
   existing X11 "owner serves until overwritten" semantics and the documented
-  channel contract exactly. *(On X11 the close now also waits for running
-  transfers. Here a paste is served before the next event is read, so there is
-  nothing left to wait for.)*
+  channel contract exactly. *(Later: each `send` is served on its own. The
+  channel gets a value on `cancelled` and is closed once running pastes are
+  finished, as on X11.)*
 - **`Read(fmt) []byte`** — from the device's current `selection` offer:
   `pipe()` → `offer.receive(mime, w)` → close `w` → roundtrip → read `r` to EOF.
 - **`Watch(ctx, fmt) <-chan []byte`** — the device emits a `selection` event on

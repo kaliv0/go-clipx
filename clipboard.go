@@ -312,8 +312,9 @@ func Read(ctx context.Context, t Format, opts ...Option) ([]byte, error) {
 // The data is on the clipboard as soon as Write returns. The returned channel
 // is optional. It receives one value when something else later replaces the
 // clipboard. It is closed when the pastes still running at that point are
-// finished, which on X11 can be later. If nothing ever replaces the data,
-// neither happens, so do not wait on it to learn that the write finished.
+// finished, which on X11 and Wayland can be later. If nothing ever replaces
+// the data, neither happens, so do not wait on it to learn that the write
+// finished.
 //
 // A program that only serves the data and then exits should wait for the close,
 // or it can cut off a large paste:

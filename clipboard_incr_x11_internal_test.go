@@ -88,9 +88,9 @@ func incrFinish(t *testing.T, x *x11conn, prop uint32, want []byte) {
 }
 
 func setStallTimeout(t *testing.T, d time.Duration) {
-	old := x11StallTimeout
-	x11StallTimeout = d
-	t.Cleanup(func() { x11StallTimeout = old })
+	old := pasteStallTimeout
+	pasteStallTimeout = d
+	t.Cleanup(func() { pasteStallTimeout = old })
 }
 
 // fired waits for the value on the channel of a write, and closed for its end.

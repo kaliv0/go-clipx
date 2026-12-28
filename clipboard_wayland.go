@@ -24,6 +24,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -709,9 +710,9 @@ func wlConnectDevice(ctx context.Context, deadline time.Time) (w *wlConn, manage
 func (w *wlConn) supportsPrimary() bool { return w.primary }
 
 // wlWrite sets the clipboard selection to data for the given format and serves
-// paste requests until ownership is lost. It returns a channel that is closed
-// when the selection is replaced (the source's cancelled event) or the
-// connection ends, matching the package Write contract.
+// paste requests until ownership is lost: the selection is replaced (the
+// source's cancelled event) or the connection ends. The returned channel
+// matches the package Write contract.
 func wlWrite(ctx context.Context, sel selection, t Format, data []byte) (<-chan struct{}, error) {
 	return wlWriteAll(ctx, sel, []Item{{Format: t, Bytes: data}})
 }
@@ -824,14 +825,17 @@ func wlWriteAll(ctx context.Context, sel selection, items []Item) (<-chan struct
 	}
 	w.rbuf = append(early, w.rbuf...)
 
-	// The channel receives one signal then closes when ownership is lost,
-	// matching the package Write contract.
+	// The channel receives one signal when ownership is lost and closes when the
+	// running pastes are finished, matching the package Write contract.
 	done := make(chan struct{}, 1)
+	stall := pasteStallTimeout
 	go func() {
-		defer func() {
-			done <- struct{}{}
-			close(done)
-		}()
+		defer close(done)
+		var pastes sync.WaitGroup
+		defer pastes.Wait()
+		defer func() { done <- struct{}{} }()
+		owned, release := context.WithCancel(context.Background())
+		defer release()
 		defer w.Close()
 		for {
 			obj, op, body, err := w.readEvent()
@@ -842,7 +846,14 @@ func wlWriteAll(ctx context.Context, sel selection, items []Item) (<-chan struct
 			case obj == wlDisplayID && op == 0:
 				return
 			case obj == sourceID && op == srcEvtSend:
-				wlServeSend(w, body, data)
+				// Taken here, as fds and events are paired in order.
+				fd, ok := w.nextFd()
+				if !ok {
+					continue
+				}
+				mime, _, _ := wlString(body, 0)
+				buf := data[mime]
+				pastes.Go(func() { wlServeSend(owned, fd, buf, stall) })
 			case obj == sourceID && op == srcEvtCancelled:
 				return
 			}
@@ -851,25 +862,29 @@ func wlWriteAll(ctx context.Context, sel selection, items []Item) (<-chan struct
 	return done, nil
 }
 
-// wlServeSend answers a data_source.send event by writing the bytes offered for
-// the requested MIME type to the fd the requestor provided (received as
-// ancillary data) and closing it. An unoffered type gets an empty reply rather
-// than a leaked fd.
-func wlServeSend(w *wlConn, body []byte, data map[string][]byte) {
-	mime, _, _ := wlString(body, 0)
-	fd, ok := w.nextFd()
-	if !ok {
-		return
-	}
+// wlServeSend answers a data_source.send event by writing buf to the fd the
+// requestor provided and closing it. An unoffered type has no buf and gets an
+// empty reply. A paste may pause for as long as it likes until owned is done,
+// and is dropped from then on if the reader does not take the next page (4 kB)
+// within stall.
+func wlServeSend(owned context.Context, fd int, buf []byte, stall time.Duration) {
+	// Deadlines need this. Where they do not work, as on a regular file, the write has no limit.
+	_ = syscall.SetNonblock(fd, true)
 	f := os.NewFile(uintptr(fd), "wl-clipboard-send")
-	if f == nil {
-		syscall.Close(fd)
-		return
+	defer f.Close()
+	limit := func() { _ = f.SetWriteDeadline(time.Now().Add(stall)) }
+	defer context.AfterFunc(owned, limit)()
+	for len(buf) > 0 {
+		// A page at a time, as one large Write does not show its progress.
+		n, err := f.Write(buf[:min(len(buf), 4096)])
+		if err != nil {
+			return
+		}
+		buf = buf[n:]
+		if owned.Err() != nil {
+			limit()
+		}
 	}
-	if buf, ok := data[mime]; ok {
-		_, _ = f.Write(buf)
-	}
-	f.Close()
 }
 
 // wlReconnectInterval is the wait before each attempt to replace a lost

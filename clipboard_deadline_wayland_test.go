@@ -12,6 +12,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
+	rtdebug "runtime/debug"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -150,13 +152,15 @@ func (d fakeObject) offer(mimes ...string) {
 }
 
 // paste asks a source for text and returns the end to read it from.
-func (s fakeObject) paste(t *testing.T) *os.File {
+func (s fakeObject) paste(t *testing.T) *os.File { return s.pasteAs(t, "UTF8_STRING") }
+
+func (s fakeObject) pasteAs(t *testing.T, mime string) *os.File {
 	r, wp, err := os.Pipe()
 	if err != nil {
 		t.Error(err)
 		return nil
 	}
-	s.w.requestFd(s.id, srcEvtSend, wlEncodeString("UTF8_STRING"), int(wp.Fd()))
+	s.w.requestFd(s.id, srcEvtSend, wlEncodeString(mime), int(wp.Fd()))
 	wp.Close()
 	t.Cleanup(func() { r.Close() })
 	return r
@@ -376,24 +380,181 @@ func TestFakeWaylandEarlyPaste(t *testing.T) {
 	}}
 	f.start(t)
 
-	big := bytes.Repeat([]byte("x"), 1<<20) // more than a pipe holds
 	var changed <-chan struct{}
 	within(t, 3*time.Second, "Write", func() {
 		var err error
-		if changed, err = Write(context.Background(), FmtText, big); err != nil {
+		if changed, err = Write(context.Background(), FmtText, bigPaste); err != nil {
 			t.Error(err)
 		}
 	})
 	within(t, 3*time.Second, "pastes", func() {
 		for range 2 {
-			if b, _ := io.ReadAll(<-pastes); !bytes.Equal(b, big) {
-				t.Errorf("paste got %d bytes, want %d", len(b), len(big))
+			if b, _ := io.ReadAll(<-pastes); !bytes.Equal(b, bigPaste) {
+				t.Errorf("paste got %d bytes, want %d", len(b), len(bigPaste))
 			}
 		}
 	})
 	src := <-f.sources
 	src.w.request(src.id, srcEvtCancelled, nil)
 	within(t, 3*time.Second, "overwrite signal", func() { <-changed })
+}
+
+var bigPaste = bytes.Repeat([]byte("x"), 1<<20) // more than a pipe holds
+
+func writeBig(t *testing.T) <-chan struct{} {
+	t.Helper()
+	changed, err := Write(context.Background(), FmtText, bigPaste)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return changed
+}
+
+// wantPaste reads the rest of a paste and closes it.
+func wantPaste(t *testing.T, r *os.File, want []byte) {
+	t.Helper()
+	defer r.Close()
+	within(t, 3*time.Second, "paste", func() {
+		if b, err := io.ReadAll(r); !bytes.Equal(b, want) || err != nil {
+			t.Errorf("paste got %d bytes and %v, want %d", len(b), err, len(want))
+		}
+	})
+}
+
+// wantSignal waits for the value on the channel of a write.
+func wantSignal(t *testing.T, changed <-chan struct{}) {
+	t.Helper()
+	within(t, 3*time.Second, "overwrite signal", func() {
+		if _, ok := <-changed; !ok {
+			t.Error("channel closed without a value")
+		}
+	})
+}
+
+func wantClosed(t *testing.T, changed <-chan struct{}) {
+	t.Helper()
+	within(t, 3*time.Second, "close of the channel", func() {
+		if _, ok := <-changed; ok {
+			t.Error("second value on the channel")
+		}
+	})
+}
+
+func openFds(t *testing.T) int {
+	t.Helper()
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(fds)
+}
+
+func TestFakeWaylandStuckPaste(t *testing.T) {
+	for _, end := range []struct {
+		name string
+		run  func(src fakeObject)
+	}{
+		{"cancelled", func(src fakeObject) { src.w.request(src.id, srcEvtCancelled, nil) }},
+		{"connection lost", func(src fakeObject) { src.w.c.Close() }},
+	} {
+		t.Run(end.name, func(t *testing.T) {
+			setStallTimeout(t, 100*time.Millisecond)
+			f := &fakeWayland{}
+			f.start(t)
+			// The garbage collector would close a forgotten connection.
+			defer rtdebug.SetGCPercent(rtdebug.SetGCPercent(-1))
+			fds, goroutines := openFds(t), runtime.NumGoroutine()
+
+			changed := writeBig(t)
+			src := <-f.sources
+			stuck := src.paste(t)
+			wantPaste(t, src.paste(t), bigPaste)
+			wantPaste(t, src.pasteAs(t, "image/png"), nil) // not offered
+
+			// Longer than the limit, which must not count yet.
+			time.Sleep(300 * time.Millisecond)
+			wantPaste(t, stuck, bigPaste)
+
+			stuck = src.paste(t)
+			time.Sleep(50 * time.Millisecond) // fills the pipe, so the write is blocked
+			end.run(src)
+			wantSignal(t, changed)
+			wantClosed(t, changed)
+			if b, _ := io.ReadAll(stuck); len(b) >= len(bigPaste) {
+				t.Error("the paste was not dropped")
+			}
+
+			stuck.Close()
+			for deadline := time.Now().Add(3 * time.Second); openFds(t) > fds || runtime.NumGoroutine() > goroutines; {
+				if time.Now().After(deadline) {
+					t.Fatalf("%d fds and %d goroutines, want %d and %d", openFds(t), runtime.NumGoroutine(), fds, goroutines)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+}
+
+// The limit is long here, so the signal cannot come from a dropped paste.
+func TestFakeWaylandPasteOutlivesOverwrite(t *testing.T) {
+	setStallTimeout(t, time.Minute)
+	f := &fakeWayland{}
+	f.start(t)
+
+	changed := writeBig(t)
+	src := <-f.sources
+	running := src.paste(t)
+	io.ReadFull(running, make([]byte, 1))
+	pending := src.paste(t) // may not have started when the content is replaced
+	src.w.request(src.id, srcEvtCancelled, nil)
+	wantSignal(t, changed)
+	wantPaste(t, running, bigPaste[1:])
+	select {
+	case <-changed:
+		t.Error("channel closed before the last paste was finished")
+	case <-time.After(20 * time.Millisecond):
+	}
+	wantPaste(t, pending, bigPaste)
+	wantClosed(t, changed)
+}
+
+func TestFakeWaylandSlowPasteAfterOverwrite(t *testing.T) {
+	const stall = 500 * time.Millisecond
+	setStallTimeout(t, stall)
+	f := &fakeWayland{}
+	f.start(t)
+
+	changed := writeBig(t)
+	src := <-f.sources
+	r := src.paste(t)
+	src.w.request(src.id, srcEvtCancelled, nil)
+	wantSignal(t, changed)
+	var got int
+	for start := time.Now(); time.Since(start) < 2*stall; time.Sleep(stall / 20) {
+		n, _ := io.ReadFull(r, make([]byte, 4096))
+		got += n
+	}
+	wantPaste(t, r, bigPaste[got:])
+	wantClosed(t, changed)
+}
+
+// Deadlines do not work on a regular file.
+func TestFakeWaylandPasteToFile(t *testing.T) {
+	f := &fakeWayland{}
+	f.start(t)
+
+	changed := writeBig(t)
+	src := <-f.sources
+	out, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.w.requestFd(src.id, srcEvtSend, wlEncodeString("UTF8_STRING"), int(out.Fd()))
+	src.w.request(src.id, srcEvtCancelled, nil)
+	wantSignal(t, changed)
+	wantClosed(t, changed)
+	out.Seek(0, io.SeekStart) // shared with the written fd
+	wantPaste(t, out, bigPaste)
 }
 
 func TestFakeWaylandEarlyCancelled(t *testing.T) {

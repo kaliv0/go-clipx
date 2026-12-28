@@ -32,6 +32,12 @@ var (
 	ioTotalTimeout = 10 * time.Second // even if content keeps arriving
 )
 
+// pasteStallTimeout is how long a paste may make no progress before it is
+// dropped: on X11 between two chunks of a large (INCR) transfer, on Wayland once
+// the content is replaced. An X server that does not take the next piece within
+// it ends the whole write. It is a var only for tests.
+var pasteStallTimeout = 5 * time.Second
+
 // ioDeadline is when a call should give up at the latest: the caller's deadline
 // when it has one and it is sooner, and ioTotalTimeout from now otherwise.
 func ioDeadline(ctx context.Context) time.Time {

@@ -99,7 +99,10 @@ format is not there, not that the clipboard is broken. Those sites return
     `ioIdleTimeout` and `ioTotalTimeout` in `clipboard_linux.go`. They replace a
     total of five seconds, which cut off slow but steady transfers.
   - A write on X11 that serves pastes has no such limit. Only an X server that
-    does not take the next 16 kB for 5 s (`x11StallTimeout`) ends it.
+    does not take the next 16 kB for 5 s (`pasteStallTimeout`) ends it.
+  - A paste on Wayland has no limit either while the content is on the clipboard.
+    After that it is dropped if the reader does not take the next 4 kB within the
+    same 5 s, as a full pipe frees whole pages.
 - **The rest** are effectively immediate (a pasteboard call, a clipboard-store
   call), so the entry check is the whole of it. Promising more would be a lie.
 

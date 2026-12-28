@@ -32,11 +32,6 @@ import (
 	x11wire "golang.design/x/x11"
 )
 
-// x11StallTimeout is how long a requestor may take between two chunks of a
-// large (INCR) transfer before it is dropped, and the X server to take the next
-// piece of what a write serves. It is a var only for tests.
-var x11StallTimeout = 5 * time.Second
-
 // errX11Request means the server refused one request, the connection still works.
 var errX11Request = fmt.Errorf("%w: X11 request failed", errUnavailable)
 
@@ -745,7 +740,7 @@ func x11WriteAll(ctx context.Context, sel selection, payloads []x11Payload) (<-c
 		x.Close()
 		return nil, errUnavailable
 	}
-	x.stall = x11StallTimeout
+	x.stall = pasteStallTimeout
 	x.transfers = map[x11Property]*x11Transfer{}
 	done := make(chan struct{}, 1)
 	go func() {
