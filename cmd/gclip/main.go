@@ -106,7 +106,7 @@ func cpy() error {
 
 func pst() error {
 	b, err := clipx.Read(context.TODO(), clipx.FmtText)
-	// After any other error the image read would only wait for the same owner again.
+	// Try the image only if there is no text, so that a failed text read is not hidden.
 	if errors.Is(err, clipx.ErrNoData) {
 		b, err = clipx.Read(context.TODO(), clipx.FmtImage)
 	}
