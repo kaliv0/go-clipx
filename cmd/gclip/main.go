@@ -8,6 +8,7 @@ package main // go install github.com/kaliv0/go-clipx/cmd/gclip@latest
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -44,29 +45,24 @@ var (
 	file = flag.String("f", "", "source or destination to a given file path")
 )
 
-func init() {
-	err := clipx.Init()
-	if err != nil {
-		panic(err)
-	}
-}
-
 func main() {
 	flag.Usage = usage
 	flag.Parse()
-	if *out {
-		if err := pst(); err != nil {
-			usage()
-		}
-		return
+	if !*in && !*out {
+		usage()
 	}
-	if *in {
-		if err := cpy(); err != nil {
-			usage()
+	err := clipx.Init()
+	if err == nil {
+		if *out {
+			err = pst()
+		} else {
+			err = cpy()
 		}
-		return
 	}
-	usage()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gclip: %v\n", err)
+		os.Exit(1)
+	}
 }
 
 func cpy() error {
@@ -89,13 +85,11 @@ func cpy() error {
 	if *file != "" {
 		b, err = os.ReadFile(*file)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to read given file: %v", err)
 			return err
 		}
 	} else {
 		b, err = io.ReadAll(os.Stdin)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to read from stdin: %v", err)
 			return err
 		}
 	}
@@ -110,20 +104,18 @@ func cpy() error {
 	return nil
 }
 
-func pst() (err error) {
-	var b []byte
-
-	b, _ = clipx.Read(context.TODO(), clipx.FmtText)
-	if b == nil {
-		b, _ = clipx.Read(context.TODO(), clipx.FmtImage)
+func pst() error {
+	b, err := clipx.Read(context.TODO(), clipx.FmtText)
+	// After any other error the image read would only wait for the same owner again.
+	if errors.Is(err, clipx.ErrNoData) {
+		b, err = clipx.Read(context.TODO(), clipx.FmtImage)
+	}
+	if err != nil && !errors.Is(err, clipx.ErrNoData) {
+		return err
 	}
 
 	if *file != "" && b != nil {
-		err = os.WriteFile(*file, b, os.ModePerm)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to write data to file %s: %v", *file, err)
-		}
-		return err
+		return os.WriteFile(*file, b, 0o644)
 	}
 
 	for len(b) > 0 {

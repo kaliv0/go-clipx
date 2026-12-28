@@ -9,8 +9,8 @@ help:
 	@echo "  lint          golangci-lint via go run ($(GOLANGCI_VERSION))"
 	@echo "  staticcheck   staticcheck ./..."
 	@echo "  build         go build -v ./..."
-	@echo "  test          go test ./... (overwrites your clipboard)"
-	@echo "  test-race     go test -race ./... (overwrites your clipboard)"
+	@echo "  test          tests that need no display"
+	@echo "  test-race     same with -race"
 	@echo "  test-x11      X11 tests in a container"
 	@echo "  test-wayland  Wayland tests in a container"
 	@echo "  all           tidy, lint, build, test-race"
@@ -30,11 +30,14 @@ staticcheck:
 build:
 	go build -v ./...
 
+# Other programs on a desktop use the clipboard too and break the tests, and the examples need a display.
+NO_DISPLAY = env -u DISPLAY -u WAYLAND_DISPLAY
+
 test:
-	go test ./...
+	$(NO_DISPLAY) go test -run '^Test' ./...
 
 test-race:
-	go test -race ./...
+	$(NO_DISPLAY) go test -race -run '^Test' ./...
 
 test-x11:
 	hack/test-linux.sh

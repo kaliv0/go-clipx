@@ -170,7 +170,7 @@ go install github.com/kaliv0/go-clipx/cmd/gclip@latest
 
 ## Tests
 
-The tests overwrite the clipboard. `make test-x11` and `make test-wayland` run them in a container instead.
+`make test` runs the tests that need no display. The others overwrite the clipboard, so `make test-x11` and `make test-wayland` run them in a container.
 
 ## See also
 
