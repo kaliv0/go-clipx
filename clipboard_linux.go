@@ -128,23 +128,6 @@ func (p progressReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-var helpmsg = `%w: Failed to connect to the X11 display, so the clipboard
-package will not work properly. Make sure an X server is running and the
-DISPLAY environment variable is set.
-
-If the clipboard package runs in an environment without a frame buffer,
-such as a cloud server, it may be necessary to install xvfb:
-
-	apt install -y xvfb
-
-and initialize a virtual frame buffer:
-
-	Xvfb :99 -screen 0 1024x768x24 > /dev/null 2>&1 &
-	export DISPLAY=:99.0
-
-Then this package should be ready to use.
-`
-
 func initialize() error {
 	// Prefer the native Wayland backend when running under a Wayland session
 	// that exposes a data-control manager; this avoids the XWayland bridge and
@@ -155,7 +138,7 @@ func initialize() error {
 		return nil
 	}
 	if err := x11Test(); err != nil {
-		return fmt.Errorf(helpmsg, errUnavailable)
+		return fmt.Errorf("%w: cannot connect to the X11 display, check that an X server is running and DISPLAY is set", errUnavailable)
 	}
 	return nil
 }
