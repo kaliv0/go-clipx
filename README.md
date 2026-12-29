@@ -117,7 +117,7 @@ paths, err := clipx.ReadFiles(ctx)
 
 ## Watch
 
-`Watch` reports changes until `ctx` is canceled. Pass one or more formats, or none for text, images and files. Native Wayland reports changes as they happen. X11 and macOS are checked every 250 milliseconds. Content that is already there when `Watch` starts is not reported.
+`Watch` reports changes until `ctx` is canceled. Pass one or more formats, or none for text, images and files. Linux reports changes as they happen. macOS, and an X11 server without the XFIXES extension, are checked every 250 milliseconds. Content that is already there when `Watch` starts is not reported. On X11 the same content copied twice in a row is reported once.
 
 ```go
 for data := range clipx.Watch(ctx, clipx.FmtText) {
@@ -128,10 +128,12 @@ for data := range clipx.Watch(ctx, clipx.FmtText) {
 }
 ```
 
-- **When `Watch` cannot tell, `Sensitive` is true.** On X11 and macOS the check comes right after the read, and a copy that is replaced or gone by then is marked as sensitive. On X11 the check can also fail. It is retried twice, and then the copy is marked. On Wayland the answer comes with the copy itself.
+- **When `Watch` cannot tell, `Sensitive` is true.** On X11 and macOS it is a separate check, and a copy that is gone before `Watch` is done with it is marked as sensitive. On X11 the check can also fail. It is retried twice, and then the copy is marked. On Wayland the answer comes with the copy itself.
+- **A copy that is replaced during the check** is skipped on X11, and only the newer one is reported. That one is marked as sensitive if it has the same content, as another program may have taken over a password, or if the replaced copy was marked and could not be read. On macOS, and on X11 without XFIXES, the replaced copy is reported and marked as sensitive.
+- **With `FromPrimary`** one selection with the mouse can be reported in several steps.
 - **Apps that do not list their formats** count as not sensitive.
 - **`Sensitive(ctx)`** answers the same question for the current content. It does not retry, so treat an error as sensitive: `if secret, err := clipx.Sensitive(ctx); err != nil || secret`.
-- **A lost Wayland connection** does not end `Watch`. It connects again about once a second, and then reports content that differs from the last one. It does the same when an app does not hand over its copy. If the first connection fails, the channel is closed at once.
+- **A lost connection** to the X server or Wayland compositor does not end `Watch`. It connects again about once a second, and then reports content that differs from the last one. It does the same when an app does not hand over its copy. If the first connection to a Wayland compositor fails, the channel is closed at once.
 
 ## Options
 

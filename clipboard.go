@@ -483,12 +483,13 @@ type Data struct {
 	// tool that keeps or shares what is copied should drop it.
 	//
 	// It is also true when Watch could not find out: the check failed three
-	// times, or the copy was replaced or gone before it was checked. An app
+	// times, or the copy was replaced or gone while Watch looked at it. An app
 	// that does not list its formats counts as not sensitive.
 	Sensitive bool
 }
 
-// watchInterval is how often Watch checks the clipboard on X11 and macOS.
+// watchInterval is how often Watch checks the clipboard on macOS, and on an X11
+// server without XFIXES. On X11 it is also the wait after an empty read.
 const watchInterval = 250 * time.Millisecond
 
 // Watch reports each change to the clipboard in the given formats until ctx is
@@ -500,27 +501,34 @@ const watchInterval = 250 * time.Millisecond
 //		fmt.Println(string(data.Bytes))
 //	}
 //
-// Content that is on the clipboard when Watch starts is not reported. Native
-// Wayland reports changes as they happen, X11 and macOS are checked every 250
-// milliseconds.
+// Content that is on the clipboard when Watch starts is not reported. Linux
+// reports changes as they happen. macOS, and an X11 server without the XFIXES
+// extension, are checked every 250 milliseconds. On X11 the same content copied
+// twice in a row is reported once.
 //
 // Data.Sensitive says whether a copy was marked by a password manager. On
 // Wayland the answer comes with the copy itself. On X11 and macOS it is a
-// separate check right after the content is read, and a copy that is replaced or
-// gone at that moment is marked as sensitive. On X11 the check can also fail. It
-// is retried twice, and then the copy is marked as sensitive. An app that does
-// not list its formats counts as not sensitive.
+// separate check, and a copy that is gone before Watch is done with it is marked
+// as sensitive. One that is replaced by then is skipped on X11, and only the
+// newer copy is reported. It is marked as sensitive if it has the same content,
+// as another program may have taken over a password, or if the one before was
+// marked and could not be read. On macOS, and on X11 without XFIXES, the replaced
+// copy is reported and marked as sensitive. On X11 the check can also fail. It is
+// retried twice, and then the copy is marked as sensitive. An app that does not
+// list its formats counts as not sensitive.
 //
-// If the connection to the Wayland compositor is lost, or an app does not hand
-// over its copy, Watch connects again about once a second. Content copied in the
-// meantime is reported once it can be read, unless it is the same as the last
-// one. If the first connection fails, the channel is closed at once.
+// If the connection to the X server or Wayland compositor is lost, or an app does
+// not hand over its copy, Watch tries again about once a second. Content copied in
+// the meantime is reported once it can be read, unless it is the same as the last
+// one. If the first connection to a Wayland compositor fails, the channel is
+// closed at once.
 //
 // On native Wayland, possibly also through XWayland, if the app that owns the
 // clipboard exits or closes its end early, Watch reports only the part it sent,
 // or nothing if it sent nothing.
 //
-// Pass FromPrimary to watch the primary selection instead of the clipboard.
+// Pass FromPrimary to watch the primary selection instead of the clipboard. One
+// selection with the mouse can then be reported in several steps.
 func Watch(ctx context.Context, opts ...Option) <-chan Data {
 	c := newConfig(opts)
 	t := c.formats

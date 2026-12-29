@@ -147,7 +147,34 @@ const (
 	x11EventPropertyNotify = 28
 	x11PropertyDeleted     = 1       // PropertyNotify state
 	x11PropertyChangeMask  = 1 << 22 // event mask bit
+
+	xfixesAllOwnerEvents = 7 // new owner, owner window destroyed, owner disconnected
 )
+
+// x11QueryExtension builds a QueryExtension request.
+func x11QueryExtension(name string) []byte {
+	padded := (len(name) + 3) &^ 3
+	b := []byte{98, 0, byte(2 + padded/4), 0}
+	b = binary.LittleEndian.AppendUint16(b, uint16(len(name)))
+	b = append(append(b, 0, 0), name...)
+	return append(b, make([]byte, padded-len(name))...)
+}
+
+// xfixesQueryVersion builds the XFIXES request that has to come before others.
+// Selection events are in every version.
+func xfixesQueryVersion(opcode byte) []byte {
+	b := []byte{opcode, 0, 3, 0}
+	b = binary.LittleEndian.AppendUint32(b, 1) // major
+	return binary.LittleEndian.AppendUint32(b, 0)
+}
+
+// xfixesSelectOwnerEvents builds an XFIXES SelectSelectionInput request.
+func xfixesSelectOwnerEvents(opcode byte, window, selAtom uint32) []byte {
+	b := []byte{opcode, 2, 4, 0}
+	b = binary.LittleEndian.AppendUint32(b, window)
+	b = binary.LittleEndian.AppendUint32(b, selAtom)
+	return binary.LittleEndian.AppendUint32(b, xfixesAllOwnerEvents)
+}
 
 // x11SelectEvents builds a ChangeWindowAttributes request that sets this
 // client's event mask on the window.
@@ -300,37 +327,41 @@ func x11Connect(ctx context.Context) (*x11conn, error) {
 func (x *x11conn) createWindow() error {
 	for range 8 {
 		x.win = x.ids.Next()
-		cwSeq, err := x.send(x11wire.CreateWindow(x.win, x.root))
-		if err != nil {
-			return errUnavailable
-		}
-		syncSeq, err := x.send(x11wire.GetInputFocus())
-		if err != nil {
-			return errUnavailable
-		}
-		created := true
-		for {
-			p, err := x11wire.ReadPacket(x.r)
-			if err != nil {
-				return errUnavailable
-			}
-			if p.IsEvent() {
-				continue
-			}
-			if p.IsError() && p.Sequence() == cwSeq {
-				created = false // the id was rejected; try the next one
-				continue
-			}
-			if p.Sequence() == syncSeq {
-				break // CreateWindow result has been flushed
-			}
-		}
-		x.limit.progress()
-		if created {
+		if err := x.confirm(x11wire.CreateWindow(x.win, x.root)); err == nil {
 			return nil
+		} else if err != errX11Request {
+			break
 		}
 	}
 	return errUnavailable
+}
+
+// confirm sends a request that has no reply and waits until the server has
+// processed it. It returns errX11Request if the server refused the request.
+func (x *x11conn) confirm(req []byte) error {
+	seq, err := x.send(req)
+	if err != nil {
+		return err
+	}
+	syncSeq, err := x.send(x11wire.GetInputFocus())
+	if err != nil {
+		return err
+	}
+	var refused error
+	for {
+		p, err := x11wire.ReadPacket(x.r)
+		switch {
+		case err != nil:
+			return err
+		case p.IsEvent():
+			x.pending = append(x.pending, p)
+		case p.IsError() && p.Sequence() == seq:
+			refused = errX11Request
+		case p.Sequence() == syncSeq:
+			x.limit.progress()
+			return refused
+		}
+	}
 }
 
 func (x *x11conn) Close() error {
@@ -396,6 +427,146 @@ func x11Owner(ctx context.Context, sel selection) (uint32, error) {
 		return 0, err
 	}
 	return x.selectionOwner(selAtom)
+}
+
+// x11Settle is the wait between an owner event and the read. On GNOME one copy can cause two
+// events 0.2 ms apart, and the second must not look like another app's copy.
+const x11Settle = 5 * time.Millisecond
+
+// x11Events tells Watch when to read a selection. It has its own connection that
+// only listens, so a late answer to a read cannot be taken for the next copy.
+type x11Events struct {
+	ctx context.Context
+	sel selection
+
+	x       *x11conn // nil while there is no connection that reports events
+	selAtom uint32
+	code    byte // of the owner event
+	poll    bool // the server cannot report events
+	changed bool // an owner event arrived that wait has not returned yet
+}
+
+// listen connects and subscribes to the owner events. Without XFIXES it selects
+// polling, and after any other failure wait calls it again.
+func (e *x11Events) listen() {
+	x, err := x11Connect(e.ctx)
+	if err != nil {
+		return
+	}
+	e.x = x
+	if err := e.subscribe(); err != nil {
+		e.poll = errors.Is(err, errX11Request)
+		e.close()
+	}
+}
+
+func (e *x11Events) subscribe() error {
+	seq, err := e.x.send(x11QueryExtension("XFIXES"))
+	if err != nil {
+		return err
+	}
+	p, err := e.x.reply(seq)
+	if err != nil {
+		return err
+	}
+	if p.Raw[8] == 0 {
+		return errX11Request // the server does not have it
+	}
+	opcode := p.Raw[9]
+	e.code = p.Raw[10]
+	if seq, err = e.x.send(xfixesQueryVersion(opcode)); err != nil {
+		return err
+	}
+	if _, err := e.x.reply(seq); err != nil {
+		return err
+	}
+	if e.selAtom, err = e.x.intern(x11SelectionAtom(e.sel)); err != nil {
+		return err
+	}
+	if err := e.x.confirm(xfixesSelectOwnerEvents(opcode, e.x.win, e.selAtom)); err != nil {
+		return err
+	}
+	return e.unlimit()
+}
+
+// unlimit ends the time limit of the connection, as the next copy may take any
+// time. Closing the connection when ctx is done unblocks nextEvent.
+func (e *x11Events) unlimit() error {
+	if err := e.x.limit.clear(); err != nil {
+		return err
+	}
+	c := e.x.c
+	e.x.limit.stop = context.AfterFunc(e.ctx, func() { c.Close() })
+	return nil
+}
+
+func (e *x11Events) close() {
+	if e.x != nil {
+		e.x.Close()
+		e.x = nil
+	}
+}
+
+// wait blocks until the selection should be read: after an owner event, which it
+// reports, after retry if that is not 0, when the connection is lost, or if there
+// is none, at the next poll or attempt to connect.
+func (e *x11Events) wait(retry time.Duration) (changed bool) {
+	if e.x == nil {
+		interval := wlReconnectInterval
+		if e.poll {
+			interval = watchInterval
+		}
+		select {
+		case <-e.ctx.Done():
+			return false
+		case <-time.After(interval):
+		}
+		if !e.poll {
+			e.listen()
+		}
+		return false
+	}
+	var deadline time.Time
+	if retry > 0 {
+		deadline = time.Now().Add(retry)
+	}
+	e.x.c.SetReadDeadline(deadline)
+	for !e.changed {
+		p, err := e.x.nextEvent()
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return false
+		}
+		if err != nil {
+			e.close()
+			return false
+		}
+		e.changed = p.EventCode() == e.code
+	}
+	e.changed = false
+	return true
+}
+
+// sync waits for the events of everything that happened so far and sets changed
+// if the owner did. The connection is closed if that fails.
+func (e *x11Events) sync() {
+	if e.x == nil {
+		return
+	}
+	e.x.limit.stop()
+	e.x.limit = newIOLimit(e.ctx, ioIdleTimeout, ioDeadline(e.ctx))
+	e.x.limit.attach(e.x.c.SetDeadline)
+	_, err := e.x.selectionOwner(e.selAtom)
+	if err == nil {
+		err = e.unlimit()
+	}
+	if err != nil {
+		e.close()
+		return
+	}
+	for _, p := range e.x.pending {
+		e.changed = e.changed || p.EventCode() == e.code
+	}
+	e.x.pending = nil
 }
 
 // x11SelectionAtom names the X11 selection a Format operation acts on. X11
