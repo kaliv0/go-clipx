@@ -67,7 +67,7 @@ var (
 // dataForType: only ever sees the first. macOS bridges the two — writing this
 // property list makes the system synthesize public.file-url items, and after
 // another application writes NSURLs this type returns their paths — so one call
-// interoperates in both directions (see specs/file-clipboard.md §3).
+// interoperates in both directions.
 const pbTypeFilenames = "NSFilenamesPboardType"
 
 func must(sym uintptr, err error) uintptr {

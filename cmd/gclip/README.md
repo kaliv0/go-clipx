@@ -27,6 +27,10 @@ gclip -copy -f x.txt            copy content from x.txt to clipboard
 gclip -copy -f x.png            copy x.png as image data to clipboard
 ```
 
+With `-paste -f`, a `.png` file gets only an image and a `.txt` file only text.
+Any other file gets the text, or the image if there is no text. If there is
+nothing to save, the command fails and leaves the file alone.
+
 If `-copy` is used, the command will exit when the data is no longer
 available from the clipboard and running pastes are finished. You can always
 send the command to the background using a shell `&` operator, for example:

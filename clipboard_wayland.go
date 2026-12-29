@@ -8,12 +8,9 @@
 
 package clipx
 
-// This file implements the wire-protocol core of a native Wayland clipboard
-// backend (see specs/wayland-support.md). It speaks the Wayland protocol
-// directly over the unix socket in pure Go — no Cgo, no libwayland — and is
-// the foundation for the data-control read/write/watch paths added in later
-// phases. Phase 2 covers connecting and discovering the advertised globals
-// (the seat and the data-control manager).
+// This file implements a native Wayland clipboard backend. It speaks the Wayland
+// protocol directly over the unix socket in pure Go — no Cgo, no libwayland — and
+// reads, writes and watches through the compositor's data-control manager.
 
 import (
 	"context"

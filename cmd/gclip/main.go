@@ -105,16 +105,21 @@ func cpy() error {
 }
 
 func pst() error {
-	b, err := clipx.Read(context.TODO(), clipx.FmtText)
+	t, ext := clipx.FmtText, filepath.Ext(*file)
+	if ext == ".png" {
+		t = clipx.FmtImage
+	}
+	b, err := clipx.Read(context.TODO(), t)
 	// Try the image only if there is no text, so that a failed text read is not hidden.
-	if errors.Is(err, clipx.ErrNoData) {
+	if errors.Is(err, clipx.ErrNoData) && ext != ".png" && ext != ".txt" {
 		b, err = clipx.Read(context.TODO(), clipx.FmtImage)
 	}
-	if err != nil && !errors.Is(err, clipx.ErrNoData) {
+	// An empty clipboard is an error only with -f, so that an old file is not taken for new content.
+	if err != nil && (*file != "" || !errors.Is(err, clipx.ErrNoData)) {
 		return err
 	}
 
-	if *file != "" && b != nil {
+	if *file != "" {
 		return os.WriteFile(*file, b, 0o644)
 	}
 
