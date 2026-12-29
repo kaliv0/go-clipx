@@ -136,16 +136,15 @@ are now `current` and `offerID` — worth the churn, because a shadowed selectio
 argument in a loop that dispatches on selection opcodes is exactly the bug that
 returns the other clipboard's data while every same-process test passes.
 
-The polling watchers go back through the public `Read` so the package lock is
-taken for them, and that call has to carry the selection it was started on. It
+A polling watcher has to pass the selection it was started on to every read. It
 did not at first, and CI caught it: `TestPrimarySelectionWatch` timed out on X11
 because the watcher polled `CLIPBOARD` while claiming to watch `PRIMARY`. A
 timeout was the lucky outcome — had the clipboard changed, the watcher would
 have delivered the *other* clipboard's data through a channel the caller
-believes is watching the selection. `withSelection` exists for that hand-off,
-and every polling watcher uses it, including on the platforms where the primary
-selection is refused earlier: relying on that early return to keep the call
-correct is how the bug comes back.
+believes is watching the selection. The X11 watcher now calls the internal
+`read`, which requires the selection as an argument. The macOS watcher goes
+through the public `Read` for the package lock and passes no selection, as there
+is only one clipboard and `FromPrimary` is refused before the first read.
 
 An unowned selection was the other trap, and it is the *ordinary* state of
 PRIMARY: nobody owns it until the user selects something with the mouse. Such a

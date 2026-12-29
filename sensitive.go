@@ -9,11 +9,7 @@ package clipx
 import (
 	"context"
 	"slices"
-	"time"
 )
-
-// sensitiveTimeout limits each check Watch makes. It is a var only for tests.
-var sensitiveTimeout = time.Second
 
 // Sensitive reports whether the application that put the current content on
 // the clipboard marked it as sensitive: not to be shown, kept or shared.
@@ -45,28 +41,6 @@ func Sensitive(ctx context.Context, opts ...Option) (bool, error) {
 	lock.Lock()
 	defer lock.Unlock()
 	return sensitive(ctx, newConfig(opts).sel)
-}
-
-// sensitiveOrUnknown is the check of the polling watchers. It retries a failure
-// twice and then answers true, as the content could be a password.
-func sensitiveOrUnknown(ctx context.Context, sel selection) bool {
-	check := func() (bool, error) {
-		lock.Lock()
-		defer lock.Unlock()
-		// Started under the lock, so that waiting for another call does not use it up.
-		ctx, cancel := context.WithTimeout(ctx, sensitiveTimeout)
-		defer cancel()
-		return sensitive(ctx, sel)
-	}
-	for range 3 {
-		if ctx.Err() != nil {
-			break
-		}
-		if secret, err := check(); err == nil {
-			return secret
-		}
-	}
-	return true
 }
 
 // containsAny reports whether names holds any of markers.

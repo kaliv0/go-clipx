@@ -352,7 +352,7 @@ func watch(ctx context.Context, sel selection, t Format) <-chan Data {
 			if this == lastCount {
 				continue
 			}
-			b, err := Read(ctx, t, withSelection(sel))
+			b, err := Read(ctx, t)
 			if errors.Is(err, ErrNoData) {
 				// An app clears the pasteboard before it writes, so look twice before giving up.
 				if this == emptyCount {
@@ -364,7 +364,8 @@ func watch(ctx context.Context, sel selection, t Format) <-chan Data {
 			if err != nil {
 				continue // a failed read is nothing new to report
 			}
-			d := Data{Format: t, Bytes: b, Sensitive: sensitiveOrUnknown(ctx, sel)}
+			secret, err := Sensitive(ctx)
+			d := Data{Format: t, Bytes: b, Sensitive: secret || err != nil}
 			if clipboard_change_count() != this {
 				d.Sensitive = true // the answer may be about newer content
 			}

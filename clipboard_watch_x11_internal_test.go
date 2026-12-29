@@ -334,24 +334,6 @@ func TestFakeX11WatchCancelDuringCheck(t *testing.T) {
 	}
 }
 
-// Another call may hold the package lock for longer than a check may take.
-func TestFakeX11CheckAfterLongWait(t *testing.T) {
-	shortCheck(t, 200*time.Millisecond)
-	f := &fakeX11{}
-	f.start(t)
-	secret := make(chan bool, 1)
-	lock.Lock()
-	go func() { secret <- sensitiveOrUnknown(context.Background(), selClipboard) }()
-	time.Sleep(300 * time.Millisecond)
-	lock.Unlock()
-	if <-secret {
-		t.Error("plain text counts as sensitive after a wait for the lock")
-	}
-	if n := f.conns.Load(); n != 1 {
-		t.Errorf("%d attempts, want 1", n)
-	}
-}
-
 func TestFakeX11TargetsError(t *testing.T) {
 	var works atomic.Bool
 	f := &fakeX11{fault: func(request string) string {
@@ -498,24 +480,65 @@ func TestFakeX11WatchFirstReadFails(t *testing.T) {
 	}
 }
 
-// A read that takes longer than the interval must leave time for other callers.
-func TestFakeX11WatchPausesAfterSlowRead(t *testing.T) {
-	const ceiling = 400 * time.Millisecond
-	shortCeiling(t, ceiling)
-	reads := make(chan time.Time, 100)
-	f := &fakeX11{fault: func(string) string {
-		reads <- time.Now()
-		return "hang"
-	}}
-	f.start(t)
-	startWatch(t, FmtText)
-	last := <-reads
-	for range 3 {
-		now := <-reads
-		if pause := now.Sub(last) - ceiling; pause < watchInterval*9/10 {
-			t.Errorf("next read %v after the end of a slow one, want %v", pause, watchInterval)
-		}
-		last = now
+// An app or server that hangs while Watch asks it must not block other calls.
+func TestFakeX11WatchDoesNotBlockWrite(t *testing.T) {
+	for name, tt := range map[string]struct {
+		request string
+		answers int32 // how many of these requests work before one hangs
+	}{
+		"first read":           {"UTF8_STRING", 0},
+		"later read":           {"UTF8_STRING", 1},
+		"check":                {"TARGETS", 0},
+		"read after the check": {"UTF8_STRING", 2},
+		// Each read asks for the owner too, and here the first one fails.
+		"owner after a failed read": {"owner", 1},
+		"owner after the next read": {"owner", 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shortLimits(t, time.Minute, time.Minute) // only the cancel can end the hang
+			shortCheck(t, time.Minute)
+			var requests, pastes atomic.Int32
+			hanging := make(chan struct{}, 1)
+			hangs := func(request string) bool {
+				if request != tt.request || requests.Add(1) != tt.answers+1 {
+					return false
+				}
+				hanging <- struct{}{}
+				return true
+			}
+			f := &fakeX11{
+				fault: func(request string) string {
+					switch {
+					case hangs(request):
+						return "hang"
+					case tt.request == "owner" && pastes.Add(1) == 1:
+						return "drop"
+					}
+					return ""
+				},
+				mute: func(op byte) bool { return op == 23 && hangs("owner") }, // GetSelectionOwner
+			}
+			f.start(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				ch := Watch(ctx, FmtText)
+				f.copy.Store(&fakeCopy{2, "new", plainTargets})
+				for range ch {
+				}
+			}()
+			t.Cleanup(func() {
+				cancel()
+				within(t, 3*time.Second, "canceled Watch", func() { <-done })
+			})
+			within(t, 3*time.Second, "hang", func() { <-hanging })
+			var err error
+			within(t, time.Second, "Write", func() { _, err = Write(context.Background(), FmtText, []byte("x")) })
+			if err != nil {
+				t.Errorf("Write = %v", err)
+			}
+		})
 	}
 }
 

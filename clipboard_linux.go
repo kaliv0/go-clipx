@@ -197,9 +197,10 @@ func watch(ctx context.Context, sel selection, t Format) <-chan Data {
 		return wlWatch(ctx, sel, t)
 	}
 	recv := make(chan Data, 1)
-	last, err := Read(ctx, t, withSelection(sel))
+	// Without the package lock, so that an app that hangs does not block other calls.
+	last, err := read(ctx, sel, t)
 	// If the first read fails, only the owner can tell later whether the content is old.
-	unread := err != nil && !errors.Is(err, ErrNoData)
+	unread := err != nil
 	var firstOwner uint32
 	var ownerErr error
 	if unread {
@@ -211,10 +212,10 @@ func watch(ctx context.Context, sel selection, t Format) <-chan Data {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(watchInterval): // counted from the end of a slow read, so others get the lock
+			case <-time.After(watchInterval):
 			}
-			b, err := Read(ctx, t, withSelection(sel))
-			if err != nil && !errors.Is(err, ErrNoData) {
+			b, err := read(ctx, sel, t)
+			if err != nil {
 				continue // a failed read is nothing new to report
 			}
 			if unread {
@@ -232,7 +233,7 @@ func watch(ctx context.Context, sel selection, t Format) <-chan Data {
 			d := Data{Format: t, Bytes: b, Sensitive: sensitiveOrUnknown(ctx, sel)}
 			if !d.Sensitive {
 				// The answer may be about newer content, trust it only if b is still there.
-				if again, _ := Read(ctx, t, withSelection(sel)); !bytes.Equal(again, b) {
+				if again, _ := read(ctx, sel, t); !bytes.Equal(again, b) {
 					d.Sensitive = true
 					last = nil // the same text copied again gets its own answer
 				}
@@ -245,6 +246,23 @@ func watch(ctx context.Context, sel selection, t Format) <-chan Data {
 		}
 	}()
 	return recv
+}
+
+// sensitiveTimeout limits each check Watch makes. It is a var only for tests.
+var sensitiveTimeout = time.Second
+
+// sensitiveOrUnknown is the check of the polling watcher. It retries a failure
+// twice and then answers true, as the content could be a password.
+func sensitiveOrUnknown(ctx context.Context, sel selection) bool {
+	for i := 0; i < 3 && ctx.Err() == nil; i++ {
+		checkCtx, cancel := context.WithTimeout(ctx, sensitiveTimeout)
+		secret, err := sensitive(checkCtx, sel)
+		cancel()
+		if err == nil {
+			return secret
+		}
+	}
+	return true
 }
 
 // sensitive reports whether the content was marked sensitive (see Sensitive):

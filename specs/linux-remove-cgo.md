@@ -183,7 +183,7 @@ initialize():
   → `DeleteProperty`. Same `UTF8_STRING` / `image/png` targets.
 - **`Watch`** — unchanged: the existing 1-second polling loop over `Read` (X11
   has no selection-change event; only Wayland's backend is event-driven).
-  *(Now every 250 ms.)*
+  *(Now every 250 ms, without the package lock.)*
 - **MIME/atoms** — identical to today: `FmtText`→`UTF8_STRING`,
   `FmtImage`→`image/png`.
 
