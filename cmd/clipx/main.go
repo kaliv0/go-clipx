@@ -4,7 +4,7 @@
 //
 // Written by Changkun Ou <changkun.de>
 
-package main // go install github.com/kaliv0/go-clipx/cmd/gclip@latest
+package main // go install github.com/kaliv0/go-clipx/cmd/clipx@latest
 
 import (
 	"context"
@@ -14,27 +14,28 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/kaliv0/go-clipx"
 )
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `gclip is a command that provides clipboard interaction.
+	fmt.Fprintf(os.Stderr, `clipx is a command that provides clipboard interaction.
 
-usage: gclip [-copy|-paste] [-f <file>]
+usage: clipx [-copy|-paste] [-f <file>]
 
 options:
 `)
 	flag.PrintDefaults()
 	fmt.Fprintf(os.Stderr, `
 examples:
-gclip -paste                    paste from clipboard and prints the content
-gclip -paste -f x.txt           paste from clipboard and save as text to x.txt
-gclip -paste -f x.png           paste from clipboard and save as image to x.png
+clipx -paste                    paste from clipboard and prints the content
+clipx -paste -f x.txt           paste from clipboard and save as text to x.txt
+clipx -paste -f x.png           paste from clipboard and save as image to x.png
 
-cat x.txt | gclip -copy         copy content from x.txt to clipboard
-gclip -copy -f x.txt            copy content from x.txt to clipboard
-gclip -copy -f x.png            copy x.png as image data to clipboard
+cat x.txt | clipx -copy         copy content from x.txt to clipboard
+clipx -copy -f x.txt            copy content from x.txt to clipboard
+clipx -copy -f x.png            copy x.png as image data to clipboard
 `)
 	os.Exit(2)
 }
@@ -60,14 +61,14 @@ func main() {
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gclip: %v\n", err)
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
 func cpy() error {
 	var t clipx.Format
-	ext := filepath.Ext(*file)
+	ext := strings.ToLower(filepath.Ext(*file))
 
 	switch ext {
 	case ".png":
@@ -105,7 +106,7 @@ func cpy() error {
 }
 
 func pst() error {
-	t, ext := clipx.FmtText, filepath.Ext(*file)
+	t, ext := clipx.FmtText, strings.ToLower(filepath.Ext(*file))
 	if ext == ".png" {
 		t = clipx.FmtImage
 	}

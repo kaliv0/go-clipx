@@ -9,7 +9,7 @@ This file is for agents integrating `go-clipx` into a caller app.
 | Module | `github.com/kaliv0/go-clipx` |
 | Package import name | `clipx` |
 | Docs | [README.md](README.md), [pkg.go.dev](https://pkg.go.dev/github.com/kaliv0/go-clipx) |
-| Demo | [`cmd/gclip`](cmd/gclip) |
+| Demo | [`cmd/clipx`](cmd/clipx) |
 
 ```go
 import "github.com/kaliv0/go-clipx"
@@ -44,7 +44,7 @@ Register(mime string) Format
 - Do not change the bytes after passing them to `Write` or `WriteAll`. On Linux pastes may be served from them.
 - The channel from `Write` receives a value when the data is replaced, and is closed when running pastes are finished. Before exiting, wait for the close with `for range changed {}`. Do not wait on it to learn that the write finished.
 - Each write replaces the whole clipboard. Use `WriteAll` for several formats of the same content.
-- Skip content marked by `Sensitive` or `Data.Sensitive` when storing or syncing the clipboard. `Watch` sets `Data.Sensitive` to true when it cannot tell: the check failed three times (X11), or the copy was gone before `Watch` was done with it (X11, macOS). A copy that is replaced by then is skipped on X11 and only the newer one is reported, as sensitive if it has the same content or the replaced one was marked and could not be read. On macOS, and on X11 without XFIXES, the replaced one is reported as sensitive. `Sensitive` returns the error instead, so treat an error as sensitive. Apps that do not list their formats count as not sensitive.
+- Skip content marked by `Sensitive` or `Data.Sensitive` when storing or syncing the clipboard. `Watch` sets `Data.Sensitive` to true when it cannot tell: the check failed three times (X11), or the copy was replaced or gone before the check was done (X11, macOS). On X11 a marked copy can arrive as not sensitive if its app quits right after copying. `Sensitive` returns the error instead, so treat an error as sensitive. Apps that do not list their formats count as not sensitive.
 - `Watch` does not report content that is there when it starts. Linux reports changes as they happen. macOS, and an X11 server without the XFIXES extension, are checked every 250 ms. After a lost connection or a failed read, `Watch` tries again about once a second. The channel closes when `ctx` is done, or at once if the first connection to a Wayland compositor fails. With `FromPrimary` one mouse selection can be reported in several steps.
 - On Linux a read or write stops with `ErrUnavailable` at the deadline of `ctx`, after 2 seconds without an answer or new data, or after 10 seconds in total. Both limits are provisional and may change. Canceling `ctx` during a call returns `context.Canceled`. `Formats` returns an empty list instead of these errors. Other calls wait while one runs, and these limits and `ctx` do not cover that wait.
 - On native Wayland, possibly also through XWayland, if the app that owns the clipboard exits or closes its end early, `Read` returns only the part it sent, or `ErrNoData` if it sent nothing.

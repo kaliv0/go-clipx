@@ -1,16 +1,16 @@
-# gclip
+# clipx
 
-`gclip` command offers the ability to interact with the system clipboard
+`clipx` command offers the ability to interact with the system clipboard
 from the shell. To install:
 
 ```bash
-$ go install github.com/kaliv0/go-clipx/cmd/gclip@latest
+$ go install github.com/kaliv0/go-clipx/cmd/clipx@latest
 ```
 
 ```bash
-$ gclip
-gclip is a command that provides clipboard interaction.
-usage: gclip [-copy|-paste] [-f <file>]
+$ clipx
+clipx is a command that provides clipboard interaction.
+usage: clipx [-copy|-paste] [-f <file>]
 options:
   -copy
         copy data to clipboard
@@ -19,12 +19,12 @@ options:
   -paste
         paste data from clipboard
 examples:
-gclip -paste                    paste from clipboard and prints the content
-gclip -paste -f x.txt           paste from clipboard and save as text to x.txt
-gclip -paste -f x.png           paste from clipboard and save as image to x.png
-cat x.txt | gclip -copy         copy content from x.txt to clipboard
-gclip -copy -f x.txt            copy content from x.txt to clipboard
-gclip -copy -f x.png            copy x.png as image data to clipboard
+clipx -paste                    paste from clipboard and prints the content
+clipx -paste -f x.txt           paste from clipboard and save as text to x.txt
+clipx -paste -f x.png           paste from clipboard and save as image to x.png
+cat x.txt | clipx -copy         copy content from x.txt to clipboard
+clipx -copy -f x.txt            copy content from x.txt to clipboard
+clipx -copy -f x.png            copy x.png as image data to clipboard
 ```
 
 With `-paste -f`, a `.png` file gets only an image and a `.txt` file only text.
@@ -36,7 +36,7 @@ available from the clipboard and running pastes are finished. You can always
 send the command to the background using a shell `&` operator, for example:
 
 ```bash
-$ cat x.txt | gclip -copy &
+$ cat x.txt | clipx -copy &
 ```
 
 ## License

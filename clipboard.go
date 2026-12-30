@@ -508,14 +508,12 @@ const watchInterval = 250 * time.Millisecond
 //
 // Data.Sensitive says whether a copy was marked by a password manager. On
 // Wayland the answer comes with the copy itself. On X11 and macOS it is a
-// separate check, and a copy that is gone before Watch is done with it is marked
-// as sensitive. One that is replaced by then is skipped on X11, and only the
-// newer copy is reported. It is marked as sensitive if it has the same content,
-// as another program may have taken over a password, or if the one before was
-// marked and could not be read. On macOS, and on X11 without XFIXES, the replaced
-// copy is reported and marked as sensitive. On X11 the check can also fail. It is
+// separate check right after the content is read, and a copy that is replaced or
+// gone by then is marked as sensitive. On X11 the check can also fail. It is
 // retried twice, and then the copy is marked as sensitive. An app that does not
-// list its formats counts as not sensitive.
+// list its formats counts as not sensitive. On X11 a marked copy can arrive as not
+// sensitive if its app quits right after copying, as another program may take over
+// the content without the mark.
 //
 // If the connection to the X server or Wayland compositor is lost, or an app does
 // not hand over its copy, Watch tries again about once a second. Content copied in

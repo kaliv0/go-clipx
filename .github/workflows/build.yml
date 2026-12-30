@@ -59,7 +59,7 @@ jobs:
 
     - name: Build
       run: |
-        go build -o gclip cmd/gclip/main.go
+        go build -o clipx cmd/clipx/main.go
 
     - name: Run Tests with CGO_ENABLED=1
       run: |

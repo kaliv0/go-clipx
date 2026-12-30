@@ -9,8 +9,8 @@
 *.test
 
 # Built demo command binaries (no extension)
-/gclip
-/cmd/gclip/gclip
+/clipx
+/cmd/clipx/clipx
 
 # Output of the go coverage tool, specifically when used with LiteIDE
 *.out

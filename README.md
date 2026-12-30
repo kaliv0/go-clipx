@@ -128,8 +128,8 @@ for data := range clipx.Watch(ctx, clipx.FmtText) {
 }
 ```
 
-- **When `Watch` cannot tell, `Sensitive` is true.** On X11 and macOS it is a separate check, and a copy that is gone before `Watch` is done with it is marked as sensitive. On X11 the check can also fail. It is retried twice, and then the copy is marked. On Wayland the answer comes with the copy itself.
-- **A copy that is replaced during the check** is skipped on X11, and only the newer one is reported. That one is marked as sensitive if it has the same content, as another program may have taken over a password, or if the replaced copy was marked and could not be read. On macOS, and on X11 without XFIXES, the replaced copy is reported and marked as sensitive.
+- **When `Watch` cannot tell, `Sensitive` is true.** On X11 and macOS the check comes right after the read, and a copy that is replaced or gone by then is marked as sensitive. On X11 the check can also fail. It is retried twice, and then the copy is marked. On Wayland the answer comes with the copy itself.
+- **An app that quits right after its copy** can lose the mark on X11, as another program may take over the content without it. Such a copy can arrive as not sensitive.
 - **With `FromPrimary`** one selection with the mouse can be reported in several steps.
 - **Apps that do not list their formats** count as not sensitive.
 - **`Sensitive(ctx)`** answers the same question for the current content. It does not retry, so treat an error as sensitive: `if secret, err := clipx.Sensitive(ctx); err != nil || secret`.
@@ -161,10 +161,10 @@ sel, err := clipx.Read(ctx, clipx.FmtText, clipx.FromPrimary())
 
 ## Command line
 
-[`cmd/gclip`](cmd/gclip) copies and pastes from the shell:
+[`cmd/clipx`](cmd/clipx) copies and pastes from the shell:
 
 ```bash
-go install github.com/kaliv0/go-clipx/cmd/gclip@latest
+go install github.com/kaliv0/go-clipx/cmd/clipx@latest
 ```
 
 ## Tests

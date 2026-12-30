@@ -3,7 +3,6 @@
 package clipx
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -38,7 +37,6 @@ type fakeX11 struct {
 	// fault is asked before each paste of a target and each lookup of an atom
 	// name ("name of x"), and may answer refuse, hang or drop.
 	fault func(request string) string
-	paste func()                          // if set, runs before the owner gets a request for text
 	mute  func(opcode byte) bool          // leaves requests without an answer, 0 is the connection setup
 	noise bool                            // sends unrelated events instead of a missing answer
 	chunk func() []byte                   // if set, the next chunk of a large (INCR) paste of text, nil to stall
@@ -315,9 +313,6 @@ func (f *fakeX11) serve(c net.Conn) {
 			p := packet(x11wire.EventSelectionNotify, 32)
 			copy(p[8:], body[:16]) // requestor, selection, target, property
 			f.asked.Store(f.name(binary.LittleEndian.Uint32(body[4:])), true)
-			if f.paste != nil && f.name(target) == "UTF8_STRING" {
-				f.paste()
-			}
 			cp := f.copy.Load()
 			if cp == nil {
 				binary.LittleEndian.PutUint32(p[20:], x11wire.None)
@@ -408,8 +403,12 @@ func testWatchSensitive(t *testing.T, xfixes bool) {
 			if n := checks.Load(); n != tt.checks {
 				t.Errorf("%d checks, want %d", n, tt.checks)
 			}
-			if n := f.reads.Load(); xfixes && n != 2 { // one at the start
-				t.Errorf("%d reads, want 2", n)
+			want := int32(3) // at the start, the copy, and again after the check
+			if tt.want {
+				want = 2
+			}
+			if n := f.reads.Load(); xfixes && n != want {
+				t.Errorf("%d reads, want %d", n, want)
 			}
 		})
 	}
@@ -495,15 +494,9 @@ func testWatchReplaced(t *testing.T, xfixes bool) {
 			ch := startWatch(t, FmtText)
 			armed.Store(true)
 			f.setCopy(&fakeCopy{2, "password", markedTargets})
-			unseen := xfixes && tt.request == "TARGETS" // replaced or gone before it was read
-			if !xfixes || tt.then == nil && !unseen {
-				expect(t, ch, "password", true)
-			}
+			expect(t, ch, "password", true)
 			if tt.then != nil {
-				expect(t, ch, "next", false) // with events, the only one that is reported
-			} else if unseen {
-				settled(t, f, func() { f.setCopy(&fakeCopy{4, "other", plainTargets}) })
-				expect(t, ch, "other", false)
+				expect(t, ch, "next", false)
 			} else {
 				// Another program may bring the password back without the mark.
 				settled(t, f, func() { f.setCopy(&fakeCopy{4, "password", plainTargets}) })
@@ -620,6 +613,25 @@ func testWatchFirstReadFails(t *testing.T, xfixes bool) {
 	}
 }
 
+// After a failed first read, a copy from the same window is still new.
+func TestFakeX11WatchFirstReadFailsThenCopy(t *testing.T) {
+	reconnectEvery(t, time.Minute) // only the event can cause the next read
+	shortCeiling(t, 100*time.Millisecond)
+	var hangs atomic.Bool
+	hangs.Store(true)
+	f := &fakeX11{xfixes: true, fault: func(request string) string {
+		if request == "UTF8_STRING" && hangs.Load() {
+			return "hang"
+		}
+		return ""
+	}}
+	f.start(t)
+	ch := startWatch(t, FmtText)
+	hangs.Store(false)
+	f.setCopy(&fakeCopy{1, "new", plainTargets})
+	expect(t, ch, "new", false)
+}
+
 // An app or server that hangs while Watch asks it must not block other calls.
 func TestFakeX11WatchDoesNotBlockWrite(t *testing.T) {
 	for name, tt := range map[string]struct {
@@ -716,6 +728,7 @@ func TestFakeX11WatchEvents(t *testing.T) {
 	f.setCopy(&fakeCopy{3, "copy 19", plainTargets})
 	f.setCopy(&fakeCopy{3, "last", markedTargets})
 	expect(t, ch, "last", true)
+	time.Sleep(200 * time.Millisecond) // for one read per event that is left
 	idle()
 	if n := f.conns.Load(); f.open.Load() != 1 {
 		t.Errorf("%d of %d connections open while idle, want 1", f.open.Load(), n)
@@ -736,7 +749,7 @@ func TestFakeX11WatchHandover(t *testing.T) {
 		f.setCopy(&fakeCopy{3, "next", plainTargets})
 		expect(t, ch, "next", false)
 	})
-	for _, during := range []string{"UTF8_STRING", "TARGETS", "name of TARGETS"} {
+	for _, during := range []string{"TARGETS", "name of TARGETS"} {
 		t.Run("during "+during, func(t *testing.T) {
 			f := &fakeX11{xfixes: true}
 			f.fault = func(request string) string {
@@ -755,126 +768,6 @@ func TestFakeX11WatchHandover(t *testing.T) {
 	}
 }
 
-// TestFakeX11WatchPasswordRace has a password arrive or lose its mark between the steps of Watch.
-func TestFakeX11WatchPasswordRace(t *testing.T) {
-	reconnectEvery(t, 50*time.Millisecond)
-	plain := &fakeCopy{2, "text", plainTargets}
-	marked := &fakeCopy{3, "password", markedTargets}
-	takenOver := &fakeCopy{9, "password", plainTargets}
-	for name, tt := range map[string]struct {
-		first  *fakeCopy
-		during string // the request for the first copy that is overtaken by then
-		action string // and its answer
-		lost   bool   // the listening connection, just before
-		then   []*fakeCopy
-		silent bool // the event already came with that for the first copy
-	}{
-		"arrives during the check":     {plain, "TARGETS", "", false, []*fakeCopy{marked}, false},
-		"arrives after the check":      {plain, "paste", "", false, []*fakeCopy{marked}, false},
-		"arrives and is taken over":    {plain, "paste", "", false, []*fakeCopy{marked, takenOver}, false},
-		"arrives without a connection": {plain, "paste", "", true, []*fakeCopy{marked}, false},
-		"taken over before the read":   {marked, "paste", "", false, []*fakeCopy{takenOver}, true},
-		"taken over after a refusal":   {marked, "UTF8_STRING", "refuse", false, []*fakeCopy{takenOver}, false},
-		"taken over after an error":    {marked, "UTF8_STRING", "drop", false, []*fakeCopy{takenOver}, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := &fakeX11{xfixes: true}
-			var armed atomic.Bool
-			f.fault = func(request string) string {
-				if request != tt.during || f.copy.Load() != tt.first || !armed.CompareAndSwap(true, false) {
-					return ""
-				}
-				if tt.lost {
-					f.dropListeners()
-				}
-				if tt.silent {
-					f.copy.Store(tt.then[0])
-					return ""
-				}
-				if tt.action != "" {
-					// After the answer, so that the read has failed by then.
-					time.AfterFunc(20*time.Millisecond, func() { f.setCopy(tt.then[0]) })
-					return tt.action
-				}
-				f.copyMu.Lock()
-				defer f.copyMu.Unlock()
-				for _, cp := range tt.then {
-					f.announce(cp)
-				}
-				return ""
-			}
-			f.paste = func() { f.fault("paste") }
-			f.start(t)
-			ch := startWatch(t, FmtText)
-			armed.Store(true)
-			f.setCopy(tt.first)
-			expect(t, ch, "password", true)
-			settled(t, f, func() { f.setCopy(&fakeCopy{4, "next", plainTargets}) })
-			expect(t, ch, "next", false)
-		})
-	}
-}
-
-// The check after the read can see the mark of a newer copy, which another program then takes over.
-func TestFakeX11WatchMarkOfNewerCopy(t *testing.T) {
-	shortCheck(t, 50*time.Millisecond)
-	for name, replaced := range map[string]int32{"first try": 0, "last try": 3} {
-		t.Run(name, func(t *testing.T) {
-			f := &fakeX11{xfixes: true}
-			var pastes, hangs, afterRead atomic.Int32
-			f.fault = func(request string) string {
-				if request == "TARGETS" && pastes.Load() == replaced && hangs.Add(1) == 1 {
-					return "hang"
-				}
-				if request == "UTF8_STRING" && f.copy.Load().owner == 2 && pastes.Add(1) <= replaced {
-					f.setCopy(&fakeCopy{2, fmt.Sprint("text ", pastes.Load()), plainTargets})
-				}
-				return ""
-			}
-			f.mute = func(op byte) bool {
-				if op == 23 && pastes.Load() == replaced+1 { // GetSelectionOwner
-					switch afterRead.Add(1) {
-					case 1: // of the second check
-						f.setCopy(&fakeCopy{3, "password", markedTargets})
-					case 2: // of the look for newer events
-						f.setCopy(&fakeCopy{9, "password", plainTargets})
-					}
-				}
-				return false
-			}
-			f.start(t)
-			ch := startWatch(t, FmtText)
-			f.setCopy(&fakeCopy{2, "text 0", plainTargets})
-			if replaced == 3 {
-				expect(t, ch, "text 3", true)
-			}
-			expect(t, ch, "password", true)
-		})
-	}
-}
-
-// An app that copies all the time must not silence Watch.
-func TestFakeX11WatchConstantCopying(t *testing.T) {
-	f := &fakeX11{xfixes: true}
-	var copies atomic.Int32
-	f.fault = func(request string) string {
-		if n := copies.Load(); request == "UTF8_STRING" && n > 0 && n < 7 {
-			copies.Add(1)
-			f.setCopy(&fakeCopy{2, fmt.Sprint("copy ", n+1), plainTargets})
-		}
-		return ""
-	}
-	f.start(t)
-	ch := startWatch(t, FmtText)
-	copies.Store(1)
-	f.setCopy(&fakeCopy{2, "copy 1", plainTargets})
-	expect(t, ch, "copy 4", true)
-	expect(t, ch, "copy 7", false)
-	if n := f.reads.Load(); n != 8 { // one at the start
-		t.Errorf("%d reads, want 8", n)
-	}
-}
-
 // TestFakeX11WatchRetries has the first reads of a copy fail.
 func TestFakeX11WatchRetries(t *testing.T) {
 	reconnectEvery(t, 50*time.Millisecond)
@@ -883,11 +776,9 @@ func TestFakeX11WatchRetries(t *testing.T) {
 		from, to int32 // which of the reads of the copy fail
 		reads    int32
 	}{
-		"error":                  {"drop", 1, 4, 5},
-		"refused once":           {"refuse", 1, 1, 2},
-		"refused twice":          {"refuse", 1, 2, 3},
-		"always refused":         {"refuse", 1, 100, 3},
-		"only one paste allowed": {"refuse", 2, 100, 1},
+		"error":          {"drop", 1, 4, 6}, // the last one is after the check
+		"refused once":   {"refuse", 1, 1, 3},
+		"always refused": {"refuse", 1, 100, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var reads atomic.Int32
@@ -904,7 +795,7 @@ func TestFakeX11WatchRetries(t *testing.T) {
 			f.start(t)
 			ch := startWatch(t, FmtText)
 			f.setCopy(&fakeCopy{2, "new", plainTargets})
-			if tt.from > 1 || tt.to < 100 {
+			if tt.to < 100 {
 				expect(t, ch, "new", false)
 			} else {
 				waitFor(t, "last retry", func() bool { return reads.Load() == tt.reads })
@@ -917,45 +808,6 @@ func TestFakeX11WatchRetries(t *testing.T) {
 			expect(t, ch, "next", false)
 		})
 	}
-}
-
-// A password without the watched format must not mark a later copy.
-func TestFakeX11WatchMarkEnds(t *testing.T) {
-	f := &fakeX11{xfixes: true}
-	var refusals atomic.Int32
-	f.fault = func(request string) string {
-		if request == "UTF8_STRING" && f.copy.Load().owner == 2 {
-			refusals.Add(1)
-			return "refuse"
-		}
-		return ""
-	}
-	f.start(t)
-	ch := startWatch(t, FmtText)
-	f.setCopy(&fakeCopy{2, "", []string{"TARGETS", "image/png", x11SensitiveTarget}})
-	waitFor(t, "last retry", func() bool { return refusals.Load() == 3 })
-	time.Sleep(50 * time.Millisecond) // for the answer
-	f.setCopy(&fakeCopy{3, "next", plainTargets})
-	expect(t, ch, "next", false)
-}
-
-// A copy that arrives during the last retry for another one gets retries of its own.
-func TestFakeX11WatchRetriesNewCopy(t *testing.T) {
-	f := &fakeX11{xfixes: true}
-	var checks, refusals atomic.Int32
-	f.fault = func(request string) string {
-		switch cp := f.copy.Load(); {
-		case cp.owner == 2 && request == "TARGETS" && checks.Add(1) == 3:
-			f.setCopy(&fakeCopy{3, "new", plainTargets})
-		case cp.owner == 2 && request == "UTF8_STRING", cp.owner == 3 && request == "UTF8_STRING" && refusals.Add(1) == 1:
-			return "refuse"
-		}
-		return ""
-	}
-	f.start(t)
-	ch := startWatch(t, FmtText)
-	f.setCopy(&fakeCopy{2, "refused", plainTargets})
-	expect(t, ch, "new", false)
 }
 
 // A copy made while no connection listens is reported once there is one again.
@@ -1030,8 +882,7 @@ func TestFakeX11WatchCancel(t *testing.T) {
 		"before another read":        {request: "UTF8_STRING", action: "drop"},
 		"before another connection":  {lost: true},
 		"while connecting":           {lost: true, opcode: listen, skip: 1},
-		"while asking for events":    {opcode: owner, skip: 1},
-		"while asking for newer one": {opcode: owner, skip: 4},
+		"while asking for the owner": {opcode: owner, skip: 1},
 		"undelivered":                {request: "full"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1105,39 +956,5 @@ func TestFakeX11WindowRefused(t *testing.T) {
 		if n := windows.Load(); n != 8 {
 			t.Errorf("%d windows tried, want 8", n)
 		}
-	}
-}
-
-// TestX11EventsLongConnection uses more requests than a sequence number can count.
-func TestX11EventsLongConnection(t *testing.T) {
-	f := &fakeX11{xfixes: true}
-	f.start(t)
-	ctx := &hookCtx{Context: context.Background()}
-	e := &x11Events{ctx: ctx}
-	e.listen()
-	if e.x == nil {
-		t.Fatal("no connection for events")
-	}
-	n := 1<<16 - 3 - int(e.x.seq)
-	if _, err := e.x.c.Write(bytes.Repeat([]byte{127, 0, 1, 0}, n)); err != nil { // NoOperation
-		t.Fatal(err)
-	}
-	e.x.seq += uint16(n)
-	for i := range 6 {
-		f.setCopy(&fakeCopy{2, "new", plainTargets})
-		if e.sync(); !e.changed || e.x == nil {
-			t.Fatalf("round trip %d missed the event, connected %v", i, e.x != nil)
-		}
-		e.changed = false
-		if e.sync(); e.changed {
-			t.Fatalf("round trip %d found an event again", i)
-		}
-	}
-	if n := ctx.waiting.Load(); n != 1 {
-		t.Errorf("%d hooks while idle, want 1", n)
-	}
-	e.close()
-	if n := ctx.waiting.Load(); n != 0 {
-		t.Errorf("%d hooks left", n)
 	}
 }

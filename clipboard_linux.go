@@ -199,110 +199,36 @@ func watch(ctx context.Context, sel selection, t Format) <-chan Data {
 		if unread {
 			retry = wlReconnectInterval
 		}
-		early := 0      // how often to read again if a new owner has no content yet
-		marked := false // a copy that was not read yet is a password
 		for {
-			if events.wait(retry) {
-				unread = false // from here on the content is new
-				early = 2
-			}
-			var d Data
-			var b []byte
-			var err error
-			for try := 1; ; try++ {
-				unmarked, checks := false, 3
-				check := func(times int) {
-					for ; times > 0 && !marked && !unmarked && ctx.Err() == nil; times-- {
-						checks--
-						checkCtx, cancel := context.WithTimeout(ctx, sensitiveTimeout)
-						secret, err := sensitive(checkCtx, sel)
-						cancel()
-						marked, unmarked = err == nil && secret, err == nil && !secret
-					}
-				}
-				if events.x != nil {
-					// Before the read, as the mark is lost when the app quits and another program takes over.
-					settled := time.After(x11Settle)
-					check(1)
-					<-settled
-					events.sync()
-					if events.changed {
-						events.changed = false
-						unread, early = false, 2
-						if unmarked {
-							unmarked = false // it was about older content
-							check(1)
-						}
-					}
-					unmarked = unmarked && events.x != nil // only sync can confirm it
-				}
-				before := unmarked
-				b, err = read(ctx, sel, t)
-				if err == nil && unread {
-					unread = false
-					owner, err := x11Owner(ctx, sel)
-					if ownerErr != nil || err != nil || owner == firstOwner {
-						last = b
-					}
-				}
-				if b == nil {
-					d.Sensitive = true // the copy of the try before is gone, its mark is not certain
-					break
-				}
-				if bytes.Equal(last, b) {
-					d = Data{}
-					break
-				}
-				// The same text from a new owner can be a password that a clipboard manager took over without the mark.
-				secret := marked || bytes.Equal(d.Bytes, b)
-				marked = false // from here on it can only be about a newer copy
-				if !secret {
-					check(checks)
-				}
-				d = Data{Format: t, Bytes: b, Sensitive: secret || !unmarked}
-				events.sync()
-				if events.x == nil {
-					if before && !d.Sensitive {
-						unmarked = false // without events only a check after the read counts
-						check(checks)
-						d.Sensitive = !unmarked
-					}
-					if !d.Sensitive {
-						// The answer may be about newer content, trust it only if b is still there.
-						again, _ := read(ctx, sel, t)
-						d.Sensitive = !bytes.Equal(again, b)
-					}
-					break
-				}
-				if !events.changed {
-					break
-				}
-				if try == 4 {
-					d.Sensitive = true // an app that copies all the time must not silence Watch
-					break
-				}
-				events.changed = false
-				early = 2
-			}
+			changed := events.wait(retry)
 			if ctx.Err() != nil {
 				return
 			}
-			switch {
-			case err != nil:
+			b, err := read(ctx, sel, t)
+			retry = 0
+			if err != nil {
 				retry = wlReconnectInterval
-			case b == nil && early > 0:
-				retry = watchInterval
-				early--
-			default:
-				retry = 0
-				if !events.changed {
-					marked = false // it was about this copy, or there is nothing left to read
+			} else if b == nil && changed {
+				retry = watchInterval // the new owner may not be ready yet
+			}
+			unread = unread && !changed // after an event the content is new
+			if err == nil && unread {
+				unread = false
+				owner, err := x11Owner(ctx, sel)
+				if ownerErr != nil || err != nil || owner == firstOwner {
+					last = b
 				}
 			}
-			if d.Bytes == nil {
+			if b == nil || bytes.Equal(last, b) {
 				continue
 			}
-			last = d.Bytes // even if the mark is not certain, as the same text can come back without it
+			last = b // even if the mark is not certain, as the same text can come back without it
+			d := Data{Format: t, Bytes: b, Sensitive: sensitiveOrUnknown(ctx, sel)}
+			if !d.Sensitive {
+				// The answer may be about newer content, trust it only if b is still there.
+				again, _ := read(ctx, sel, t)
+				d.Sensitive = !bytes.Equal(again, b)
+			}
 			select {
 			case recv <- d:
 			case <-ctx.Done():
@@ -315,6 +241,20 @@ func watch(ctx context.Context, sel selection, t Format) <-chan Data {
 
 // sensitiveTimeout limits each check Watch makes. It is a var only for tests.
 var sensitiveTimeout = time.Second
+
+// sensitiveOrUnknown is the check of the X11 watcher. It retries a failure twice
+// and then answers true, as the content could be a password.
+func sensitiveOrUnknown(ctx context.Context, sel selection) bool {
+	for i := 0; i < 3 && ctx.Err() == nil; i++ {
+		checkCtx, cancel := context.WithTimeout(ctx, sensitiveTimeout)
+		secret, err := sensitive(checkCtx, sel)
+		cancel()
+		if err == nil {
+			return secret
+		}
+	}
+	return true
+}
 
 // sensitive reports whether the content was marked sensitive (see Sensitive):
 // by the Wayland offer's MIME types, or the X11 selection's targets.
