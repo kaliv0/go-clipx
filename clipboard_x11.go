@@ -121,6 +121,15 @@ func (x *x11conn) reply(seq uint16) (x11wire.Packet, error) {
 	}
 }
 
+// roundTrip sends a request and waits for its reply.
+func (x *x11conn) roundTrip(req []byte) (x11wire.Packet, error) {
+	seq, err := x.send(req)
+	if err != nil {
+		return x11wire.Packet{}, err
+	}
+	return x.reply(seq)
+}
+
 // nextEvent returns the next event, first those that reply came across. X11
 // errors are dropped, as in x11wire.NextEvent.
 func (x *x11conn) nextEvent() (x11wire.Packet, error) {
@@ -373,11 +382,7 @@ func (x *x11conn) intern(name string) (uint32, error) {
 	if a, ok := x.atoms[name]; ok {
 		return a, nil
 	}
-	seq, err := x.send(x11wire.InternAtom(name, false))
-	if err != nil {
-		return 0, err
-	}
-	p, err := x.reply(seq)
+	p, err := x.roundTrip(x11wire.InternAtom(name, false))
 	if err != nil {
 		return 0, err
 	}
@@ -403,11 +408,7 @@ func x11Test() error {
 // simply never replied to; asking the server costs one round trip and turns a
 // read-deadline wait into an immediate empty result.
 func (x *x11conn) selectionOwner(selAtom uint32) (uint32, error) {
-	seq, err := x.send(x11wire.GetSelectionOwner(selAtom))
-	if err != nil {
-		return 0, err
-	}
-	p, err := x.reply(seq)
+	p, err := x.roundTrip(x11wire.GetSelectionOwner(selAtom))
 	if err != nil {
 		return 0, err
 	}
@@ -454,11 +455,7 @@ func (e *x11Events) listen() {
 }
 
 func (e *x11Events) subscribe() error {
-	seq, err := e.x.send(x11QueryExtension("XFIXES"))
-	if err != nil {
-		return err
-	}
-	p, err := e.x.reply(seq)
+	p, err := e.x.roundTrip(x11QueryExtension("XFIXES"))
 	if err != nil {
 		return err
 	}
@@ -467,10 +464,7 @@ func (e *x11Events) subscribe() error {
 	}
 	opcode := p.Raw[9]
 	e.code = p.Raw[10]
-	if seq, err = e.x.send(xfixesQueryVersion(opcode)); err != nil {
-		return err
-	}
-	if _, err := e.x.reply(seq); err != nil {
+	if _, err := e.x.roundTrip(xfixesQueryVersion(opcode)); err != nil {
 		return err
 	}
 	selAtom, err := e.x.intern(x11SelectionAtom(e.sel))
@@ -635,11 +629,7 @@ func (x *x11conn) convert(selName, target string) (uint32, error) {
 // takeProperty reads and deletes a property of x.win. The type is None if the
 // property does not exist.
 func (x *x11conn) takeProperty(prop uint32) (typ uint32, v []byte, err error) {
-	seq, err := x.send(x11wire.GetProperty(true, x.win, prop, 0, 0, 0xffffffff))
-	if err != nil {
-		return 0, nil, err
-	}
-	p, err := x.reply(seq)
+	p, err := x.roundTrip(x11wire.GetProperty(true, x.win, prop, 0, 0, 0xffffffff))
 	if err != nil {
 		return 0, nil, err
 	}
@@ -686,11 +676,7 @@ func (x *x11conn) readIncr(prop uint32, sizeHint []byte) ([]byte, error) {
 
 // atomName resolves an atom id to its string name via GetAtomName.
 func (x *x11conn) atomName(atom uint32) (string, error) {
-	seq, err := x.send(x11wire.GetAtomName(atom))
-	if err != nil {
-		return "", err
-	}
-	p, err := x.reply(seq)
+	p, err := x.roundTrip(x11wire.GetAtomName(atom))
 	if err != nil {
 		return "", err
 	}
@@ -819,13 +805,7 @@ func x11WriteAll(ctx context.Context, sel selection, payloads []x11Payload) (<-c
 		x.Close()
 		return nil, errUnavailable
 	}
-	gseq, err := x.send(x11wire.GetSelectionOwner(selAtom))
-	if err != nil {
-		x.Close()
-		return nil, errUnavailable
-	}
-	p, err := x.reply(gseq)
-	if err != nil || p.SelectionOwner() != x.win {
+	if owner, err := x.selectionOwner(selAtom); err != nil || owner != x.win {
 		x.Close()
 		return nil, errUnavailable
 	}
@@ -891,9 +871,7 @@ func (x *x11conn) serveSelection(sel, targets uint32, tgts []x11Target, done cha
 	// for a notify that never comes — which is a read that hangs until its
 	// deadline rather than one that comes back empty.
 	x.c.SetReadDeadline(time.Now().Add(x.stall))
-	if seq, err := x.send(x11wire.GetSelectionOwner(sel)); err == nil {
-		x.reply(seq)
-	}
+	x.selectionOwner(sel)
 }
 
 // startTransfer announces a value that does not fit in one request (ICCCM
