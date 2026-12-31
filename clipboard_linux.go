@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -143,13 +145,51 @@ func initialize() error {
 	return nil
 }
 
-// enumerateFormats reports the formats currently on the clipboard, via the
-// Wayland data-control offer or the X11 TARGETS list.
-func enumerateFormats(ctx context.Context, sel selection) []Format {
+// offeredNames lists what the selection is offered as: the MIME types of the
+// Wayland data-control offer, or the X11 targets.
+func offeredNames(ctx context.Context, sel selection) ([]string, error) {
 	if useWayland {
-		return wlEnumerateFormats(ctx, sel)
+		return wlSelectionMIMEs(ctx, sel)
 	}
-	return x11EnumerateFormats(ctx, sel)
+	return x11Targets(ctx, sel)
+}
+
+// enumerateFormats maps the offered names to Format tokens, registering custom
+// MIME types on demand. X11 meta-targets such as TARGETS, MULTIPLE and TIMESTAMP
+// have no '/', so they are ignored.
+func enumerateFormats(ctx context.Context, sel selection) []Format {
+	names, err := offeredNames(ctx, sel)
+	if err != nil {
+		return nil
+	}
+	out := make([]Format, 0, len(names))
+	for _, n := range names {
+		if f, ok := builtinFormat(n); ok {
+			out = append(out, f)
+		} else if useWayland || strings.Contains(n, "/") {
+			out = append(out, Register(n))
+		}
+	}
+	return out
+}
+
+// builtinFormat maps an offered name to the built-in format that claims it.
+//
+// A name a built-in already claims must be matched here before the custom
+// branch, or the same clipboard data would be reachable under two tokens with
+// different contracts — the built-in's, which may transcode, and a registered
+// one, which promises the bytes verbatim. Enumeration is a separate path from
+// x11TargetFor and wlMIMEsFor, so a new built-in has to be added in all three.
+func builtinFormat(name string) (Format, bool) {
+	switch {
+	case slices.Contains(textMIMEs, name):
+		return FmtText, true
+	case slices.Contains(imageMIMEs, name):
+		return FmtImage, true
+	case slices.Contains(fileMIMEs, name):
+		return FmtFiles, true
+	}
+	return 0, false
 }
 
 func read(ctx context.Context, sel selection, t Format) (buf []byte, err error) {
@@ -259,15 +299,8 @@ func sensitiveOrUnknown(ctx context.Context, sel selection) bool {
 // sensitive reports whether the content was marked sensitive (see Sensitive):
 // by the Wayland offer's MIME types, or the X11 selection's targets.
 func sensitive(ctx context.Context, sel selection) (bool, error) {
-	if useWayland {
-		mimes, err := wlSelectionMIMEs(ctx, sel)
-		if err != nil {
-			return false, ioError(ctx, err)
-		}
-		return containsAny(mimes, x11SensitiveTarget), nil
-	}
-	secret, err := x11Sensitive(ctx, sel)
-	return secret, ioError(ctx, err)
+	names, err := offeredNames(ctx, sel)
+	return containsAny(names, x11SensitiveTarget), ioError(ctx, err)
 }
 
 // ioError maps every error except errUnsupported to context.Canceled if ctx was

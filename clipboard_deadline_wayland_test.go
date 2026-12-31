@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -348,6 +349,16 @@ func TestFakeWaylandReadFinishedDevice(t *testing.T) {
 	}
 	if secret, err := Sensitive(t.Context()); err != nil || !secret {
 		t.Errorf("Sensitive = %v, %v, want true", secret, err)
+	}
+}
+
+// TestFakeWaylandFormatNames checks that names without a slash are kept, unlike on X11.
+func TestFakeWaylandFormatNames(t *testing.T) {
+	f := &fakeWayland{mimes: []string{"STRING", "image/png", "text/uri-list", x11SensitiveTarget}}
+	f.start(t)
+	want := []Format{FmtText, FmtImage, FmtFiles, Register(x11SensitiveTarget)}
+	if fs := enumerateFormats(t.Context(), selClipboard); !slices.Equal(fs, want) {
+		t.Errorf("formats = %v, want %v", fs, want)
 	}
 }
 

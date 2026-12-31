@@ -529,47 +529,6 @@ func (w *wlConn) currentOffer(deviceID uint32, sel selection) (current uint32, o
 	}
 }
 
-// wlEnumerateFormats maps the MIME types of the current selection to Format
-// tokens, registering custom types on demand.
-func wlEnumerateFormats(ctx context.Context, sel selection) []Format {
-	mimes, err := wlSelectionMIMEs(ctx, sel)
-	if err != nil {
-		return nil
-	}
-	out := make([]Format, 0, len(mimes))
-	for _, m := range mimes {
-		out = append(out, wlFormatForMIME(m))
-	}
-	return out
-}
-
-// wlFormatForMIME maps a Wayland MIME type to a Format: any of the known text
-// types to FmtText, image/png to FmtImage, text/uri-list to FmtFiles, and
-// anything else to a custom format registered on demand.
-//
-// A MIME type a built-in already claims must be matched before the custom
-// fallback, or the same clipboard data would be reachable under two tokens with
-// different contracts — the built-in's, which may transcode, and a registered
-// one, which promises the bytes verbatim. Enumeration is a separate path from
-// wlMIMEsFor, so a new built-in has to be added in both.
-func wlFormatForMIME(m string) Format {
-	for _, builtin := range []struct {
-		mimes  []string
-		format Format
-	}{
-		{textMIMEs, FmtText},
-		{imageMIMEs, FmtImage},
-		{fileMIMEs, FmtFiles},
-	} {
-		for _, bm := range builtin.mimes {
-			if m == bm {
-				return builtin.format
-			}
-		}
-	}
-	return Register(m)
-}
-
 // wlReceiveOffer requests data for mime from the given offer and reads it from
 // a pipe whose write end is handed to the compositor (SCM_RIGHTS).
 // It gives up at deadline, after ioIdleTimeout without data or when ctx is done,

@@ -38,10 +38,12 @@ func TestWaylandFormatsEnumerate(t *testing.T) {
 	time.Sleep(200 * time.Millisecond) // let wl-copy acquire selection ownership
 
 	want := Register(mime)
-	// Call the Wayland enumeration directly (like the other wl* tests): the
-	// public enumerateFormats() routes on useWayland, which is only set by
-	// Init() and unset in this unit test.
-	fs := wlEnumerateFormats(context.Background(), selClipboard)
+	// enumerateFormats() routes on useWayland, which is only set by Init() and
+	// unset in this unit test.
+	old := useWayland
+	useWayland = true
+	t.Cleanup(func() { useWayland = old })
+	fs := enumerateFormats(context.Background(), selClipboard)
 	found := false
 	for _, f := range fs {
 		if f == want {

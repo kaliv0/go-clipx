@@ -25,7 +25,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -731,48 +730,6 @@ func x11TargetsOf(ctx context.Context, selName string) ([]string, error) {
 	return names, nil
 }
 
-// x11EnumerateFormats maps the advertised TARGETS to Format tokens, registering
-// custom MIME types on demand.
-func x11EnumerateFormats(ctx context.Context, sel selection) []Format {
-	names, err := x11Targets(ctx, sel)
-	if err != nil {
-		return nil
-	}
-	out := make([]Format, 0, len(names))
-	for _, n := range names {
-		if f, ok := x11FormatForTarget(n); ok {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-// x11FormatForTarget maps an X11 target/atom name to a Format: the common text
-// atoms to FmtText, image/png to FmtImage, text/uri-list to FmtFiles, any other
-// MIME-shaped name (one that contains '/') to a registered custom format. X11
-// meta-targets such as TARGETS, MULTIPLE and TIMESTAMP have no '/', so they are
-// ignored.
-//
-// A name a built-in already claims must be matched here before the custom
-// branch, or the same clipboard data would be reachable under two tokens with
-// different contracts — the built-in's, which may transcode, and a registered
-// one, which promises the bytes verbatim. Enumeration is a separate path from
-// x11TargetFor, so a new built-in has to be added in both.
-func x11FormatForTarget(name string) (Format, bool) {
-	switch name {
-	case "UTF8_STRING", "STRING", "TEXT", "text/plain", "text/plain;charset=utf-8":
-		return FmtText, true
-	case "image/png":
-		return FmtImage, true
-	case "text/uri-list":
-		return FmtFiles, true
-	}
-	if strings.Contains(name, "/") {
-		return Register(name), true
-	}
-	return 0, false
-}
-
 // x11TargetFor returns the selection target atom name a format is served under.
 // On X11 a MIME type is used directly as the target atom, so only the built-ins
 // need translating.
@@ -1059,13 +1016,3 @@ func (x *x11conn) answerSelectionRequest(req x11wire.SelectionRequestEvent, targ
 // x11SensitiveTarget marks content as sensitive on X11 and Wayland. Its value
 // is "secret"; nothing sets it for anything else.
 const x11SensitiveTarget = "x-kde-passwordManagerHint"
-
-// x11Sensitive reports whether the selection advertises the target that marks
-// content as sensitive (see Sensitive).
-func x11Sensitive(ctx context.Context, sel selection) (bool, error) {
-	names, err := x11Targets(ctx, sel)
-	if err != nil {
-		return false, err
-	}
-	return containsAny(names, x11SensitiveTarget), nil
-}
