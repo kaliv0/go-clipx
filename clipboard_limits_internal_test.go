@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -626,4 +627,45 @@ func TestX11WriteOutlivesLimits(t *testing.T) {
 	default:
 	}
 	incrRead(t, selClipboard, want)
+}
+
+func TestFakeX11TargetsError(t *testing.T) {
+	var works atomic.Bool
+	f := &fakeX11{fault: func(request string) string {
+		if request == "name of image/png" && !works.Load() {
+			return "drop"
+		}
+		return ""
+	}}
+	f.setCopy(&fakeCopy{1, "", []string{"UTF8_STRING", "bad", "image/png"}})
+	f.start(t)
+	if names, err := x11Targets(context.Background(), selClipboard); names != nil || !errors.Is(err, ErrUnavailable) {
+		t.Errorf("targets with a lost connection = %v, %v, want ErrUnavailable", names, err)
+	}
+	works.Store(true)
+	names, err := x11Targets(context.Background(), selClipboard)
+	if err != nil || !slices.Equal(names, []string{"UTF8_STRING", "image/png"}) {
+		t.Errorf("targets with a bad atom = %v, %v, want the other two", names, err)
+	}
+}
+
+// A new connection can get window ids that are still in use.
+func TestFakeX11WindowRefused(t *testing.T) {
+	for refused, want := range map[int32]error{7: nil, 100: ErrUnavailable} {
+		var windows atomic.Int32
+		f := &fakeX11{fault: func(request string) string {
+			if request == "CreateWindow" && windows.Add(1) <= refused {
+				return "refuse"
+			}
+			return ""
+		}}
+		f.start(t)
+		b, err := Read(context.Background(), FmtText)
+		if !errors.Is(err, want) || want == nil && string(b) != "old" {
+			t.Errorf("Read after %d refused windows = %q, %v, want error %v", refused, b, err, want)
+		}
+		if n := windows.Load(); n != 8 {
+			t.Errorf("%d windows tried, want 8", n)
+		}
+	}
 }
