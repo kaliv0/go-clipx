@@ -440,41 +440,9 @@ func wlReadSelection(ctx context.Context, sel selection, mimes []string) ([]byte
 	}
 	defer w.Close()
 
-	sync2, err := w.sync()
+	current, offers, err := w.currentOffer(deviceID, sel)
 	if err != nil {
 		return nil, err
-	}
-
-	if sel == selPrimary && !w.supportsPrimary() {
-		return nil, errUnsupported
-	}
-	wantEvt := wlSelectionEvt(sel)
-
-	// Collect the offers the device announces and the current selection.
-	offers := make(map[uint32][]string)
-	var current uint32
-	for {
-		obj, op, body, err := w.readEvent()
-		if err != nil {
-			return nil, err
-		}
-		switch {
-		case obj == wlDisplayID && op == 0:
-			return nil, wlDisplayError(body)
-		case obj == deviceID && op == devEvtDataOffer && len(body) >= 4:
-			offers[binary.LittleEndian.Uint32(body[0:])] = nil
-		case obj == deviceID && op == wantEvt && len(body) >= 4:
-			current = binary.LittleEndian.Uint32(body[0:])
-		case op == offerEvtOffer:
-			if _, isOffer := offers[obj]; isOffer {
-				if mime, _, err := wlString(body, 0); err == nil {
-					offers[obj] = append(offers[obj], mime)
-				}
-			}
-		}
-		if obj == sync2 && op == 0 {
-			break
-		}
 	}
 	if current == 0 {
 		return nil, nil // empty clipboard
@@ -491,11 +459,11 @@ func wlReadSelection(ctx context.Context, sel selection, mimes []string) ([]byte
 	if len(data) == 0 {
 		// A lost connection also closes the pipe, so check that it still works.
 		w.limit.progress()
-		sync3, err := w.sync()
+		callback, err := w.sync()
 		if err != nil {
 			return nil, err
 		}
-		if _, _, err := (&wlWatcher{w: w, offers: offers}).next(sync3); err != nil {
+		if _, _, err := (&wlWatcher{w: w, offers: offers}).next(callback); err != nil {
 			return nil, err
 		}
 		return nil, nil // normalize empty to nil, matching the X11 backend
@@ -504,8 +472,7 @@ func wlReadSelection(ctx context.Context, sel selection, mimes []string) ([]byte
 }
 
 // wlSelectionMIMEs returns the MIME types advertised by the current clipboard
-// selection, or nil if the clipboard is empty. It mirrors wlReadSelection's
-// offer-collection but returns the type list instead of receiving data.
+// selection, or nil if the clipboard is empty.
 func wlSelectionMIMEs(ctx context.Context, sel selection) ([]string, error) {
 	w, _, deviceID, err := wlConnectDevice(ctx, ioDeadline(ctx))
 	if err != nil {
@@ -513,26 +480,38 @@ func wlSelectionMIMEs(ctx context.Context, sel selection) ([]string, error) {
 	}
 	defer w.Close()
 
-	if sel == selPrimary && !w.supportsPrimary() {
-		return nil, errUnsupported
-	}
-	wantEvt := wlSelectionEvt(sel)
-
-	sync2, err := w.sync()
+	current, offers, err := w.currentOffer(deviceID, sel)
 	if err != nil {
 		return nil, err
 	}
+	if current == 0 {
+		return nil, nil
+	}
+	return offers[current], nil
+}
 
-	offers := make(map[uint32][]string)
-	var current uint32
+// currentOffer returns the offer that is the current selection, 0 if there is none,
+// and the MIME types of each offer the device announced.
+func (w *wlConn) currentOffer(deviceID uint32, sel selection) (current uint32, offers map[uint32][]string, err error) {
+	if sel == selPrimary && !w.supportsPrimary() {
+		return 0, nil, errUnsupported
+	}
+	wantEvt := wlSelectionEvt(sel)
+
+	callback, err := w.sync()
+	if err != nil {
+		return 0, nil, err
+	}
+
+	offers = make(map[uint32][]string)
 	for {
 		obj, op, body, err := w.readEvent()
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		switch {
 		case obj == wlDisplayID && op == 0:
-			return nil, wlDisplayError(body)
+			return 0, nil, wlDisplayError(body)
 		case obj == deviceID && op == devEvtDataOffer && len(body) >= 4:
 			offers[binary.LittleEndian.Uint32(body[0:])] = nil
 		case obj == deviceID && op == wantEvt && len(body) >= 4:
@@ -544,14 +523,10 @@ func wlSelectionMIMEs(ctx context.Context, sel selection) ([]string, error) {
 				}
 			}
 		}
-		if obj == sync2 && op == 0 {
-			break
+		if obj == callback && op == 0 {
+			return current, offers, nil
 		}
 	}
-	if current == 0 {
-		return nil, nil
-	}
-	return offers[current], nil
 }
 
 // wlEnumerateFormats maps the MIME types of the current selection to Format

@@ -27,6 +27,7 @@ type fakeWayland struct {
 	receive  func(pipe *os.File) // answers a paste, must not block
 	syncs    int                 // sync requests answered per connection
 	delay    time.Duration       // before each of these answers
+	finished bool                // the device ends before the second of these answers
 	beforeOK func(w *wlConn, source uint32)
 	fail     func(w *wlConn) // runs instead of the second of these answers
 
@@ -113,6 +114,9 @@ func (f *fakeWayland) serve(w *wlConn) {
 				f.fail(w)
 			} else if syncs <= f.syncs && (silent == 0 || syncs < silent) {
 				time.Sleep(f.delay)
+				if f.finished && syncs == 2 {
+					w.request(device, devEvtFinished, nil)
+				}
 				w.request(binary.LittleEndian.Uint32(body), 0, u32s(0))
 			}
 		case obj == registry && op == regOpcodeBind && binary.LittleEndian.Uint32(body) == 2:
@@ -332,6 +336,18 @@ func TestFakeWaylandReadNothingSent(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// The content announced before the device ended can still be read.
+func TestFakeWaylandReadFinishedDevice(t *testing.T) {
+	f := &fakeWayland{mimes: []string{"UTF8_STRING", x11SensitiveTarget}, finished: true, receive: content("text")}
+	f.start(t)
+	if b, err := Read(t.Context(), FmtText); err != nil || string(b) != "text" {
+		t.Errorf("Read = %q, %v, want the text", b, err)
+	}
+	if secret, err := Sensitive(t.Context()); err != nil || !secret {
+		t.Errorf("Sensitive = %v, %v, want true", secret, err)
 	}
 }
 
