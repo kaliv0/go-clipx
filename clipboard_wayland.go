@@ -747,14 +747,43 @@ func wlMIMEsFor(t Format) ([]string, bool) {
 // set, so the selection is replaced by all of them at once; a source per item
 // would instead have each set_selection cancel the last.
 func wlWriteAll(ctx context.Context, sel selection, items []Item) (<-chan struct{}, error) {
-	var mimes []string
+	mimes, data, err := wlOffers(items)
+	if err != nil {
+		return nil, err
+	}
+	w, managerID, deviceID, err := wlConnectDevice(ctx, ioDeadline(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if sel == selPrimary && !w.supportsPrimary() {
+		w.Close()
+		return nil, errUnsupported
+	}
+	sourceID, err := w.setSelection(managerID, deviceID, sel, mimes)
+	if err == nil {
+		err = w.confirmSelection(sourceID)
+	}
+	if err != nil {
+		w.Close()
+		return nil, err
+	}
+
+	// The channel receives one signal when ownership is lost and closes when the
+	// running pastes are finished, matching the package Write contract.
+	done := make(chan struct{}, 1)
+	go w.serveSelection(sourceID, data, pasteStallTimeout, done)
+	return done, nil
+}
+
+// wlOffers returns the MIME types to advertise for items, in order, and the bytes to serve for each.
+func wlOffers(items []Item) (mimes []string, data map[string][]byte, err error) {
 	// data maps each advertised MIME type to the bytes to serve for it. The
 	// first item claiming a type keeps it, matching the caller's ordering.
-	data := make(map[string][]byte, len(items))
+	data = make(map[string][]byte, len(items))
 	for _, it := range items {
 		ms, ok := wlMIMEsFor(it.Format)
 		if !ok {
-			return nil, errUnsupported
+			return nil, nil, errUnsupported
 		}
 		for _, m := range ms {
 			if _, dup := data[m]; dup {
@@ -764,56 +793,44 @@ func wlWriteAll(ctx context.Context, sel selection, items []Item) (<-chan struct
 			mimes = append(mimes, m)
 		}
 	}
+	return mimes, data, nil
+}
 
-	w, managerID, deviceID, err := wlConnectDevice(ctx, ioDeadline(ctx))
-	if err != nil {
-		return nil, err
-	}
-	if sel == selPrimary && !w.supportsPrimary() {
-		w.Close()
-		return nil, errUnsupported
-	}
-
+// setSelection requests a data source that offers mimes and makes it the selection.
+func (w *wlConn) setSelection(managerID, deviceID uint32, sel selection, mimes []string) (sourceID uint32, err error) {
 	// manager.create_data_source(new_id)
-	sourceID := w.newID()
+	sourceID = w.newID()
 	arg := make([]byte, 4)
 	binary.LittleEndian.PutUint32(arg, sourceID)
 	if err := w.request(managerID, mgrOpcodeCreateDataSource, arg); err != nil {
-		w.Close()
-		return nil, err
+		return 0, err
 	}
 	// source.offer(mime) for each advertised type
 	for _, m := range mimes {
 		if err := w.request(sourceID, srcOpcodeOffer, wlEncodeString(m)); err != nil {
-			w.Close()
-			return nil, err
+			return 0, err
 		}
 	}
 	// device.set_selection(source), or its primary-selection sibling
-	binary.LittleEndian.PutUint32(arg, sourceID)
-	if err := w.request(deviceID, wlSetSelectionOp(sel), arg); err != nil {
-		w.Close()
-		return nil, err
-	}
+	return sourceID, w.request(deviceID, wlSetSelectionOp(sel), arg)
+}
 
-	// Confirm the requests were processed before returning, so callers can
-	// rely on the selection being set.
+// confirmSelection waits until the requests of setSelection were processed, so
+// callers can rely on the selection being set.
+func (w *wlConn) confirmSelection(sourceID uint32) error {
 	confirm, err := w.sync()
 	if err != nil {
-		w.Close()
-		return nil, err
+		return err
 	}
-	// Source events are left for the goroutine, as a slow requestor must not hold up Write.
+	// Source events are left for serveSelection, as a slow requestor must not hold up Write.
 	var early []byte
 	for {
 		obj, op, body, err := w.readEvent()
 		if err != nil {
-			w.Close()
-			return nil, err
+			return err
 		}
 		if obj == wlDisplayID && op == 0 {
-			w.Close()
-			return nil, wlDisplayError(body)
+			return wlDisplayError(body)
 		}
 		if obj == sourceID {
 			early = binary.LittleEndian.AppendUint32(early, obj)
@@ -826,46 +843,42 @@ func wlWriteAll(ctx context.Context, sel selection, items []Item) (<-chan struct
 	}
 	// Ownership lasts until someone else copies, so ctx and deadline end here.
 	if err := w.limit.clear(); err != nil {
-		w.Close()
-		return nil, err
+		return err
 	}
 	w.rbuf = append(early, w.rbuf...)
+	return nil
+}
 
-	// The channel receives one signal when ownership is lost and closes when the
-	// running pastes are finished, matching the package Write contract.
-	done := make(chan struct{}, 1)
-	stall := pasteStallTimeout
-	go func() {
-		defer close(done)
-		var pastes sync.WaitGroup
-		defer pastes.Wait()
-		defer func() { done <- struct{}{} }()
-		owned, release := context.WithCancel(context.Background())
-		defer release()
-		defer w.Close()
-		for {
-			obj, op, body, err := w.readEvent()
-			if err != nil {
-				return
-			}
-			switch {
-			case obj == wlDisplayID && op == 0:
-				return
-			case obj == sourceID && op == srcEvtSend:
-				// Taken here, as fds and events are paired in order.
-				fd, ok := w.nextFd()
-				if !ok {
-					continue
-				}
-				mime, _, _ := wlString(body, 0)
-				buf := data[mime]
-				pastes.Go(func() { wlServeSend(owned, fd, buf, stall) })
-			case obj == sourceID && op == srcEvtCancelled:
-				return
-			}
+// serveSelection answers paste requests from data until ownership is lost, then closes w.
+func (w *wlConn) serveSelection(sourceID uint32, data map[string][]byte, stall time.Duration, done chan<- struct{}) {
+	defer close(done)
+	var pastes sync.WaitGroup
+	defer pastes.Wait()
+	defer func() { done <- struct{}{} }()
+	owned, release := context.WithCancel(context.Background())
+	defer release()
+	defer w.Close()
+	for {
+		obj, op, body, err := w.readEvent()
+		if err != nil {
+			return
 		}
-	}()
-	return done, nil
+		switch {
+		case obj == wlDisplayID && op == 0:
+			return
+		case obj == sourceID && op == srcEvtSend:
+			// Taken here, as fds and events are paired in order.
+			fd, ok := w.nextFd()
+			if !ok {
+				continue
+			}
+			mime, _, _ := wlString(body, 0)
+			buf := data[mime]
+			pastes.Go(func() { wlServeSend(owned, fd, buf, stall) })
+		case obj == sourceID && op == srcEvtCancelled:
+			return
+		}
+	}
 }
 
 // wlServeSend answers a data_source.send event by writing buf to the fd the
