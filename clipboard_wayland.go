@@ -203,9 +203,7 @@ func wlString(body []byte, off int) (string, int, error) {
 	return s, off + padded, nil
 }
 
-// wlListGlobals connects, asks the registry for the advertised globals, and
-// returns them keyed by interface name. It uses a wl_display.sync barrier to
-// know when all globals have been delivered.
+// wlListGlobals connects and returns the globals the compositor advertises.
 func wlListGlobals() (map[string]wlGlobal, error) {
 	ctx := context.Background()
 	w, err := wlConnect(ctx, ioTotalTimeout, ioDeadline(ctx))
@@ -213,33 +211,37 @@ func wlListGlobals() (map[string]wlGlobal, error) {
 		return nil, err
 	}
 	defer w.Close()
+	_, globals, err := w.globals()
+	return globals, err
+}
 
-	// wl_display.get_registry(new_id) — opcode 1.
-	registryID := w.newID()
+// globals asks the registry for the advertised globals, and returns them keyed
+// by interface name. It uses a wl_display.sync barrier to know when all globals
+// have been delivered.
+func (w *wlConn) globals() (registryID uint32, globals map[string]wlGlobal, err error) {
+	registryID = w.newID()
 	arg := make([]byte, 4)
 	binary.LittleEndian.PutUint32(arg, registryID)
-	if err := w.request(wlDisplayID, 1, arg); err != nil {
-		return nil, err
+	if err := w.request(wlDisplayID, dispOpcodeGetRegistry, arg); err != nil {
+		return 0, nil, err
 	}
 
-	// wl_display.sync(callback new_id) — opcode 0; the callback's done event
-	// marks the end of the initial registry burst.
-	callbackID := w.newID()
-	binary.LittleEndian.PutUint32(arg, callbackID)
-	if err := w.request(wlDisplayID, 0, arg); err != nil {
-		return nil, err
+	// The callback's done event marks the end of the initial registry burst.
+	callbackID, err := w.sync()
+	if err != nil {
+		return 0, nil, err
 	}
 
-	globals := make(map[string]wlGlobal)
+	globals = make(map[string]wlGlobal)
 	for {
 		obj, opcode, body, err := w.readEvent()
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		switch {
 		case obj == wlDisplayID && opcode == 0:
 			// wl_display.error(object_id, code, message)
-			return nil, wlDisplayError(body)
+			return 0, nil, wlDisplayError(body)
 		case obj == registryID && opcode == 0:
 			// wl_registry.global(name, interface, version)
 			if len(body) < 4 {
@@ -254,7 +256,7 @@ func wlListGlobals() (map[string]wlGlobal, error) {
 			globals[iface] = wlGlobal{name: name, version: version}
 		case obj == callbackID && opcode == 0:
 			// wl_callback.done — registry enumeration complete.
-			return globals, nil
+			return registryID, globals, nil
 		}
 	}
 }
@@ -631,56 +633,27 @@ func pickMIME(want, have []string) string {
 // returns the open connection (the caller must Close it), the manager id, and
 // the device id. Server events from get_data_device are left unread for the
 // caller to process.
-func wlConnectDevice(ctx context.Context, deadline time.Time) (w *wlConn, managerID, deviceID uint32, err error) {
-	w, err = wlConnect(ctx, ioIdleTimeout, deadline)
+func wlConnectDevice(ctx context.Context, deadline time.Time) (_ *wlConn, managerID, deviceID uint32, err error) {
+	w, err := wlConnect(ctx, ioIdleTimeout, deadline)
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	defer func() {
+		if err != nil {
+			w.Close()
+		}
+	}()
 
-	registryID := w.newID()
-	arg := make([]byte, 4)
-	binary.LittleEndian.PutUint32(arg, registryID)
-	if err = w.request(wlDisplayID, dispOpcodeGetRegistry, arg); err != nil {
-		w.Close()
-		return nil, 0, 0, err
-	}
-	sync1, err := w.sync()
+	registryID, globals, err := w.globals()
 	if err != nil {
-		w.Close()
 		return nil, 0, 0, err
 	}
-
-	globals := make(map[string]wlGlobal)
-	for {
-		obj, op, body, e := w.readEvent()
-		if e != nil {
-			w.Close()
-			return nil, 0, 0, e
-		}
-		if obj == wlDisplayID && op == 0 {
-			w.Close()
-			return nil, 0, 0, wlDisplayError(body)
-		}
-		if obj == registryID && op == 0 && len(body) >= 4 {
-			name := binary.LittleEndian.Uint32(body[0:])
-			iface, off, e := wlString(body, 4)
-			if e == nil && off+4 <= len(body) {
-				globals[iface] = wlGlobal{name: name, version: binary.LittleEndian.Uint32(body[off:])}
-			}
-		}
-		if obj == sync1 && op == 0 {
-			break
-		}
-	}
-
 	mgrIface, mgr, ok := dataControlManager(globals)
 	if !ok {
-		w.Close()
 		return nil, 0, 0, errUnavailable
 	}
 	seat, ok := globals["wl_seat"]
 	if !ok {
-		w.Close()
 		return nil, 0, 0, errUnavailable
 	}
 	// Bind the highest version the compositor advertises, capped at what this
@@ -688,12 +661,10 @@ func wlConnectDevice(ctx context.Context, deadline time.Time) (w *wlConn, manage
 	// supportsPrimary says so without failing the ordinary clipboard.
 	bindVersion, primary := dataControlBind(mgrIface, mgr.version)
 	if managerID, err = w.bind(registryID, mgr.name, mgrIface, bindVersion); err != nil {
-		w.Close()
 		return nil, 0, 0, err
 	}
 	seatID, err := w.bind(registryID, seat.name, "wl_seat", 1)
 	if err != nil {
-		w.Close()
 		return nil, 0, 0, err
 	}
 
@@ -703,7 +674,6 @@ func wlConnectDevice(ctx context.Context, deadline time.Time) (w *wlConn, manage
 	binary.LittleEndian.PutUint32(dd[0:], deviceID)
 	binary.LittleEndian.PutUint32(dd[4:], seatID)
 	if err = w.request(managerID, mgrOpcodeGetDataDevice, dd); err != nil {
-		w.Close()
 		return nil, 0, 0, err
 	}
 	w.primary = primary
