@@ -12,24 +12,10 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg" // also registers the JPEG decoder WriteAll normalizes through
-	"os"
 	"testing"
 
 	"github.com/kaliv0/go-clipx"
 )
-
-// writeAllReady skips when this platform cannot exercise a same-process
-// multi-format round-trip.
-func writeAllReady(t *testing.T) {
-	t.Helper()
-
-	skipWithoutClipboard(t)
-	// Under data-control a client does not observe its own just-set selection,
-	// so Wayland is covered cross-process instead (clipboard_writeall_wayland_test.go).
-	if os.Getenv("WAYLAND_DISPLAY") != "" {
-		t.Skip("Wayland multi-format writes are covered by the cross-process interop test")
-	}
-}
 
 // TestWriteAll is the point of #151: two representations of the same content
 // reach the clipboard together, so a consumer can take the richer one.
@@ -37,7 +23,7 @@ func writeAllReady(t *testing.T) {
 // TestWriteReplacesPreviousWrite below pins why this needs its own call — doing
 // it with two Write calls loses the first.
 func TestWriteAll(t *testing.T) {
-	writeAllReady(t)
+	skipWithoutClipboard(t)
 
 	html := clipx.Register("text/html")
 	markup := []byte("<b>hi</b>")
@@ -82,7 +68,7 @@ func TestWriteAll(t *testing.T) {
 // two formats in turn leaves only the last. If this ever stops holding, the
 // assertion in TestWriteAll no longer proves anything about atomicity.
 func TestWriteReplacesPreviousWrite(t *testing.T) {
-	writeAllReady(t)
+	skipWithoutClipboard(t)
 
 	html := clipx.Register("text/html")
 	clipx.Write(context.TODO(), html, []byte("<b>dropped</b>"))
@@ -101,7 +87,7 @@ func TestWriteReplacesPreviousWrite(t *testing.T) {
 // so the first occurrence of a format wins and a later one does not quietly
 // overwrite it.
 func TestWriteAllOrderIsPreference(t *testing.T) {
-	writeAllReady(t)
+	skipWithoutClipboard(t)
 
 	clipx.WriteAll(context.TODO(),
 		clipx.Item{Format: clipx.FmtText, Bytes: []byte("preferred")},
@@ -116,7 +102,7 @@ func TestWriteAllOrderIsPreference(t *testing.T) {
 // TestWriteAllNormalizesImages checks that an image item goes through the same
 // PNG normalization Write applies, per item and alongside other formats.
 func TestWriteAllNormalizesImages(t *testing.T) {
-	writeAllReady(t)
+	skipWithoutClipboard(t)
 
 	src := image.NewRGBA(image.Rect(0, 0, 8, 8))
 	for y := range 8 {
@@ -148,7 +134,7 @@ func TestWriteAllNormalizesImages(t *testing.T) {
 // TestWriteAllNoItems checks the empty call is a no-op rather than a clipboard
 // wipe: there is nothing to publish, so nothing is published.
 func TestWriteAllNoItems(t *testing.T) {
-	writeAllReady(t)
+	skipWithoutClipboard(t)
 
 	kept := []byte("keep me")
 	clipx.Write(context.TODO(), clipx.FmtText, kept)

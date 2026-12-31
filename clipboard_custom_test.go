@@ -16,16 +16,11 @@ import (
 	"github.com/kaliv0/go-clipx"
 )
 
-// customRoundTrip writes and reads back several custom formats, asserting the
-// bytes survive verbatim (no encoding or conversion) and that ReadAs decodes
-// them. It exercises a synthetic edge-case blob as well as real-world fixtures
-// (HTML, PDF, DOCX, XLSX, and a PNG used as opaque binary). Each platform
-// backend that adopts the custom-format seam wires this helper into a
-// build-tagged TestCustomFormatRoundTrip; the helper itself is
-// platform-agnostic.
-func customRoundTrip(t *testing.T) {
-	t.Helper()
-
+// TestCustomFormatRoundTrip writes and reads back several custom formats,
+// asserting the bytes survive verbatim (no encoding or conversion) and that
+// ReadAs decodes them. It exercises a synthetic edge-case blob as well as
+// real-world fixtures (HTML, PDF, DOCX, XLSX, and a PNG used as opaque binary).
+func TestCustomFormatRoundTrip(t *testing.T) {
 	skipWithoutClipboard(t)
 
 	// Raw bytes including a NUL and non-UTF-8 bytes: a passthrough format must

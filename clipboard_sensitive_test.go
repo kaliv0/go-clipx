@@ -8,7 +8,6 @@ package clipx_test
 
 import (
 	"context"
-	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -18,13 +17,9 @@ import (
 
 // sensitiveMarker is the format a password manager adds on this platform to
 // say that what it copied is secret.
-func sensitiveMarker(t *testing.T) clipx.Format {
-	t.Helper()
+func sensitiveMarker() clipx.Format {
 	if runtime.GOOS == "darwin" {
 		return clipx.Register("org.nspasteboard.ConcealedType")
-	}
-	if os.Getenv("WAYLAND_DISPLAY") != "" {
-		t.Skip("Wayland is covered cross-process (clipboard_sensitive_wayland_test.go)")
 	}
 	return clipx.Register("x-kde-passwordManagerHint")
 }
@@ -34,7 +29,7 @@ func copySecret(t *testing.T, ctx context.Context, text string) {
 	t.Helper()
 	if _, err := clipx.WriteAll(ctx,
 		clipx.Item{Format: clipx.FmtText, Bytes: []byte(text)},
-		clipx.Item{Format: sensitiveMarker(t), Bytes: []byte("secret")},
+		clipx.Item{Format: sensitiveMarker(), Bytes: []byte("secret")},
 	); err != nil {
 		t.Fatalf("copying a secret: %v", err)
 	}
@@ -46,7 +41,6 @@ func copySecret(t *testing.T, ctx context.Context, text string) {
 func TestSensitive(t *testing.T) {
 	skipWithoutClipboard(t)
 	ctx := context.Background()
-	sensitiveMarker(t) // skips on Wayland
 
 	copySecret(t, ctx, "hunter2")
 	if secret, err := clipx.Sensitive(ctx); err != nil || !secret {
@@ -65,7 +59,6 @@ func TestSensitive(t *testing.T) {
 // each value it delivers says whether it was marked.
 func TestWatchReportsSensitive(t *testing.T) {
 	skipWithoutClipboard(t)
-	sensitiveMarker(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 

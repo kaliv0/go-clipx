@@ -9,7 +9,6 @@ package clipx_test
 import (
 	"bytes"
 	"context"
-	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -27,8 +26,8 @@ func primaryReady(t *testing.T) {
 	t.Helper()
 
 	skipWithoutClipboard(t)
-	if os.Getenv("WAYLAND_DISPLAY") != "" {
-		t.Skip("Wayland primary selection is covered by the cross-process interop test")
+	if !hasPrimarySelection() {
+		t.Skipf("%s has no primary selection", runtime.GOOS)
 	}
 }
 
@@ -40,9 +39,6 @@ func primaryReady(t *testing.T) {
 // first value would be gone, so the assertion fails on both halves at once.
 func TestPrimarySelectionIsIndependent(t *testing.T) {
 	primaryReady(t)
-	if !hasPrimarySelection() {
-		t.Skipf("%s has no primary selection", runtime.GOOS)
-	}
 
 	onClipboard := []byte("copied with ctrl-c")
 	onPrimary := []byte("selected with the mouse")
@@ -64,9 +60,6 @@ func TestPrimarySelectionIsIndependent(t *testing.T) {
 // from reading on every backend, and it takes the selection as its own argument.
 func TestPrimarySelectionEnumerates(t *testing.T) {
 	primaryReady(t)
-	if !hasPrimarySelection() {
-		t.Skipf("%s has no primary selection", runtime.GOOS)
-	}
 
 	html := clipx.Register("text/html")
 	clipx.Write(context.TODO(), html, []byte("<b>clipboard</b>"))
@@ -91,9 +84,6 @@ func TestPrimarySelectionEnumerates(t *testing.T) {
 // selection's changes, and only those.
 func TestPrimarySelectionWatch(t *testing.T) {
 	primaryReady(t)
-	if !hasPrimarySelection() {
-		t.Skipf("%s has no primary selection", runtime.GOOS)
-	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -138,7 +128,7 @@ func TestPrimarySelectionWatch(t *testing.T) {
 // that a primary write does not fall back to the ordinary clipboard, which would
 // silently destroy whatever the user had copied.
 func TestPrimarySelectionDegradesSafely(t *testing.T) {
-	primaryReady(t)
+	skipWithoutClipboard(t)
 	if hasPrimarySelection() {
 		t.Skipf("%s has a primary selection", runtime.GOOS)
 	}
@@ -177,7 +167,7 @@ func TestPrimarySelectionDegradesSafely(t *testing.T) {
 // shapes still work now that Format and Item are Options: everything below is
 // how the API was called before FromPrimary existed.
 func TestOptionsAreSourceCompatible(t *testing.T) {
-	primaryReady(t)
+	skipWithoutClipboard(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

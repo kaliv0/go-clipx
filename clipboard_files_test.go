@@ -9,7 +9,6 @@ package clipx_test
 import (
 	"context"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -17,16 +16,6 @@ import (
 
 	"github.com/kaliv0/go-clipx"
 )
-
-// filesReady skips when this platform cannot exercise a file-list round-trip.
-func filesReady(t *testing.T) {
-	t.Helper()
-
-	skipWithoutClipboard(t)
-	if os.Getenv("WAYLAND_DISPLAY") != "" {
-		t.Skip("Wayland file lists are covered by the cross-process interop test")
-	}
-}
 
 // testPaths returns absolute paths exercising the characters that break naive
 // path handling: a space, a non-ASCII name, and a nested directory.
@@ -44,7 +33,7 @@ func testPaths(t *testing.T) []string {
 // comes back as the same paths, through each platform's own native
 // representation (NSFilenamesPboardType, text/uri-list).
 func TestWriteReadFiles(t *testing.T) {
-	filesReady(t)
+	skipWithoutClipboard(t)
 
 	want := testPaths(t)
 	if ch, _ := clipx.WriteFiles(context.TODO(), want); ch == nil {
@@ -60,7 +49,7 @@ func TestWriteReadFiles(t *testing.T) {
 // from the read path on every backend: a consumer discovers a file list is
 // available through Formats, not by trying to read one.
 func TestFilesFormatIsEnumerated(t *testing.T) {
-	filesReady(t)
+	skipWithoutClipboard(t)
 
 	clipx.WriteFiles(context.TODO(), testPaths(t))
 
@@ -83,7 +72,7 @@ func TestFilesFormatIsEnumerated(t *testing.T) {
 // documented to carry: Read(FmtFiles) is a text/uri-list body, whatever the
 // platform stores underneath.
 func TestReadFilesRawBytes(t *testing.T) {
-	filesReady(t)
+	skipWithoutClipboard(t)
 
 	paths := testPaths(t)
 	clipx.WriteFiles(context.TODO(), paths)
@@ -105,7 +94,7 @@ func TestReadFilesRawBytes(t *testing.T) {
 // clipboard transaction, which is the case macOS could not serve through the
 // per-item file-URL type.
 func TestWriteAllWithFiles(t *testing.T) {
-	filesReady(t)
+	skipWithoutClipboard(t)
 
 	paths := testPaths(t)
 	label := []byte("three files")

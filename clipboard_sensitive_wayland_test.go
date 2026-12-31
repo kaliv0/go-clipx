@@ -16,9 +16,8 @@ import (
 	"time"
 )
 
-// TestWaylandSensitive checks the marker on the data-control backend. It has
-// to be cross-process, since a data-control client does not see its own
-// selection: a child process copies a marked password and keeps serving it,
+// TestWaylandSensitive checks the marker on the data-control backend across
+// processes: a child process copies a marked password and keeps serving it,
 // and this one asks whether the clipboard is sensitive.
 func TestWaylandSensitive(t *testing.T) {
 	if os.Getenv("WAYLAND_DISPLAY") == "" {

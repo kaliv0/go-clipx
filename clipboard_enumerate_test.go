@@ -14,13 +14,9 @@ import (
 	"github.com/kaliv0/go-clipx"
 )
 
-// enumerateRoundTrip writes known formats and asserts Formats() reports them
-// with the right MIME identity. Platform backends that implement enumeration
-// wire this into a build-tagged TestFormatsEnumerate; the helper itself is
-// platform-agnostic.
-func enumerateRoundTrip(t *testing.T) {
-	t.Helper()
-
+// TestFormatsEnumerate writes known formats and asserts Formats() reports them
+// with the right MIME identity.
+func TestFormatsEnumerate(t *testing.T) {
 	skipWithoutClipboard(t)
 
 	// A built-in format is reported after it is written.

@@ -21,10 +21,8 @@ import (
 // backend: one data source offers every item's MIME types and serves the bytes
 // belonging to whichever type the requestor names (#151).
 //
-// It has to be cross-process — under data-control a client does not observe its
-// own just-set selection — so an independent wl-paste asks for each type in
-// turn, which is also the real use case. Runs under headless sway; skips
-// off-Wayland or without wl-clipboard.
+// An independent wl-paste asks for each type in turn, which is also the real use
+// case. Runs under headless sway; skips off-Wayland or without wl-clipboard.
 func TestWaylandWriteAll(t *testing.T) {
 	if os.Getenv("WAYLAND_DISPLAY") == "" {
 		t.Skip("not a Wayland session (WAYLAND_DISPLAY unset)")

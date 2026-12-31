@@ -22,9 +22,7 @@ import (
 // body other applications expect, since that is how a file manager on this
 // platform learns what was copied.
 //
-// It has to be cross-process — a data-control client does not observe its own
-// just-set selection. Runs under headless sway; skips off-Wayland or without
-// wl-clipboard.
+// Runs under headless sway; skips off-Wayland or without wl-clipboard.
 func TestWaylandFiles(t *testing.T) {
 	if os.Getenv("WAYLAND_DISPLAY") == "" {
 		t.Skip("not a Wayland session (WAYLAND_DISPLAY unset)")
