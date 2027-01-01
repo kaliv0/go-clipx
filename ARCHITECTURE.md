@@ -127,7 +127,7 @@ Where new code goes:
 
 ### The package lock
 
-`Read`, `WriteAll`, `Formats` and `Sensitive` take one lock, so these calls run one at a time. Concurrent reads can crash on macOS. The lock is a channel, so waiting for it ends with `ctx`.
+`Read`, `WriteAll`, `Formats` and `Sensitive` take one lock, so these calls run one at a time. Concurrent reads can crash on macOS. The lock is a channel, so waiting for it ends with `ctx`. The time limits start when a call gets its turn. Give `ctx` a deadline to limit the wait as well.
 
 `Watch` takes the lock only on macOS, for each read. On Linux it uses its own connections, so an app that hangs does not hold up a `Write`.
 
@@ -300,12 +300,6 @@ Check these before changing the code they concern.
 | Check if a write was replaced, on macOS | 1 s | in `writeAll` |
 
 ## 12. Known limitations and caveats
-
-These are accepted. `clipx` is made for what [Homie](https://github.com/kaliv0/homie) needs and does not try to cover every rare case.
-
-**All platforms**
-
-- **A call without a deadline can wait longer than the time limits**, as they do not cover the wait for other calls.
 
 **Linux**
 
