@@ -178,5 +178,5 @@ go install github.com/kaliv0/go-clipx/cmd/clipx@latest
 
 ## See also
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) explains how `clipx` works inside.
+- [ARCHITECTURE.md](ARCHITECTURE.md) explains how `clipx` works internally.
 - For a full app built on `clipx`, see [Homie](https://github.com/kaliv0/homie), a terminal-based clipboard manager.
