@@ -165,10 +165,10 @@ func offeredNames(ctx context.Context, sel selection) ([]string, error) {
 // enumerateFormats maps the offered names to Format tokens, registering custom
 // MIME types on demand. X11 meta-targets such as TARGETS, MULTIPLE and TIMESTAMP
 // have no '/', so they are ignored.
-func enumerateFormats(ctx context.Context, sel selection) []Format {
+func enumerateFormats(ctx context.Context, sel selection) ([]Format, error) {
 	names, err := offeredNames(ctx, sel)
 	if err != nil {
-		return nil
+		return nil, ioError(ctx, err)
 	}
 	out := make([]Format, 0, len(names))
 	for _, n := range names {
@@ -178,7 +178,7 @@ func enumerateFormats(ctx context.Context, sel selection) []Format {
 			out = append(out, Register(n))
 		}
 	}
-	return out
+	return out, nil
 }
 
 // builtinFormat maps an offered name to the built-in format that claims it.

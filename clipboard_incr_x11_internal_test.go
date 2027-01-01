@@ -385,8 +385,8 @@ func TestX11ReadIgnoresOtherAnswers(t *testing.T) {
 	if names, err := x11Targets(context.Background(), selClipboard); err != nil || !containsAny(names, x11SensitiveTarget) {
 		t.Errorf("targets = %v, %v, want the sensitive marker", names, err)
 	}
-	if fs := enumerateFormats(context.Background(), selClipboard); !slices.Equal(fs, []Format{FmtText}) {
-		t.Errorf("formats = %v, want only FmtText, as the other names have no slash", fs)
+	if fs, err := enumerateFormats(context.Background(), selClipboard); err != nil || !slices.Equal(fs, []Format{FmtText}) {
+		t.Errorf("formats = %v, %v, want only FmtText, as the other names have no slash", fs, err)
 	}
 }
 

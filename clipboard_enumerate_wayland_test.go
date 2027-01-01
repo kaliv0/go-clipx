@@ -36,8 +36,8 @@ func TestWaylandFormatsEnumerate(t *testing.T) {
 	// enumerateFormats() routes on useWayland, which is only set by Init() and
 	// unset in this unit test.
 	setFor(t, &useWayland, true)
-	fs := enumerateFormats(context.Background(), selClipboard)
-	if !slices.Contains(fs, want) {
-		t.Fatalf("enumerateFormats() = %v, want it to include the %s token %v", fs, mime, want)
+	fs, err := enumerateFormats(context.Background(), selClipboard)
+	if err != nil || !slices.Contains(fs, want) {
+		t.Fatalf("enumerateFormats() = %v, %v, want it to include the %s token %v", fs, err, mime, want)
 	}
 }

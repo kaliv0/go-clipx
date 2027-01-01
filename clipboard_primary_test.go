@@ -9,6 +9,7 @@ package clipx_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"runtime"
 	"testing"
 	"time"
@@ -120,8 +121,8 @@ func TestPrimarySelectionDegradesSafely(t *testing.T) {
 	if got, _ := clipx.Read(context.TODO(), clipx.FmtText, clipx.FromPrimary()); got != nil {
 		t.Fatalf("Read(FmtText, FromPrimary()) = %q, want nil", got)
 	}
-	if got, _ := clipx.Formats(context.TODO(), clipx.FromPrimary()); len(got) != 0 {
-		t.Fatalf("Formats(FromPrimary()) = %v, want empty", got)
+	if got, err := clipx.Formats(context.TODO(), clipx.FromPrimary()); len(got) != 0 || !errors.Is(err, clipx.ErrUnsupported) {
+		t.Fatalf("Formats(FromPrimary()) = %v, %v, want nothing and ErrUnsupported", got, err)
 	}
 
 	// A watch that can never fire must close rather than hang.

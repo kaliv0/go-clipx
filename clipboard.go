@@ -182,8 +182,8 @@ func (o optionFunc) apply(c *config) { o(c) }
 // later of wlr-data-control; current compositors do.
 //
 // The primary selection exists only on X11 and Wayland. On macOS, and on a
-// Wayland compositor without support for it, Read and Write return
-// ErrUnsupported and Watch delivers nothing. A write is deliberately not
+// Wayland compositor without support for it, every call returns
+// ErrUnsupported, except that Watch delivers nothing. A write is deliberately not
 // redirected to the ordinary clipboard: that would destroy whatever the user
 // had copied.
 func FromPrimary() Option { return optionFunc(func(c *config) { c.sel = selPrimary }) }

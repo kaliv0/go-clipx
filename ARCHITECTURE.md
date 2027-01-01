@@ -155,7 +155,7 @@ A `Format` is a number. The built-in ones are `FmtText`, `FmtImage` and `FmtFile
 | `ErrUnavailable` | It could not be reached, or did not answer in time |
 | `ErrUnsupported` | The platform cannot do this |
 
-If `ctx` was canceled, the call returns `context.Canceled` instead. `Formats` has no way to report the first two and returns an empty list.
+If `ctx` was canceled, the call returns `context.Canceled` instead.
 
 ## 5. X11 backend
 
@@ -208,7 +208,7 @@ The backend calls AppKit through purego and uses the general pasteboard.
 - **Images** are often stored as TIFF, for example screenshots. They are converted to PNG.
 - **Common MIME types** are mapped to the system's types, for example `text/html` to `public.html`, so that other apps understand them.
 - **Files** use `NSFilenamesPboardType`, which holds the whole list. The newer type holds one file per entry.
-- There is no primary selection. Reads and writes return `ErrUnsupported`, and the channel of `Watch` is closed at once.
+- There is no primary selection. Calls for it return `ErrUnsupported`, and the channel of `Watch` is closed at once.
 
 ## 8. Watch
 
@@ -306,7 +306,6 @@ These are accepted. `clipx` is made for what [Homie](https://github.com/kaliv0/h
 **All platforms**
 
 - **Waiting for another call ignores `ctx`.** A call with a short deadline can still wait for one that is running.
-- **`Formats` cannot report a failure.** An unreachable clipboard looks like an empty one.
 
 **Linux**
 

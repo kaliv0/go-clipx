@@ -69,7 +69,7 @@ func TestFakeWaylandCancelSilentCompositor(t *testing.T) {
 			"Read":      func(ctx context.Context) error { _, err := Read(ctx, FmtText); return err },
 			"Sensitive": func(ctx context.Context) error { _, err := Sensitive(ctx); return err },
 			"Write":     func(ctx context.Context) error { _, err := Write(ctx, FmtText, []byte("x")); return err },
-			"Formats":   func(ctx context.Context) error { Formats(ctx); return ctx.Err() },
+			"Formats":   func(ctx context.Context) error { _, err := Formats(ctx); return err },
 			"Watch": func(ctx context.Context) error {
 				for range Watch(ctx, FmtText) {
 				}
@@ -160,8 +160,8 @@ func TestFakeWaylandFormatNames(t *testing.T) {
 	f := &fakeWayland{mimes: []string{"STRING", "image/png", "text/uri-list", x11SensitiveTarget}}
 	f.start(t)
 	want := []Format{FmtText, FmtImage, FmtFiles, Register(x11SensitiveTarget)}
-	if fs := enumerateFormats(t.Context(), selClipboard); !slices.Equal(fs, want) {
-		t.Errorf("formats = %v, want %v", fs, want)
+	if fs, err := enumerateFormats(t.Context(), selClipboard); err != nil || !slices.Equal(fs, want) {
+		t.Errorf("formats = %v, %v, want %v", fs, err, want)
 	}
 }
 
@@ -171,7 +171,8 @@ func TestFakeWaylandUnsupportedPrimary(t *testing.T) {
 	_, readErr := Read(ctx, FmtText, FromPrimary())
 	_, writeErr := Write(ctx, FmtText, []byte("x"), FromPrimary())
 	_, sensitiveErr := Sensitive(ctx, FromPrimary())
-	for _, err := range []error{readErr, writeErr, sensitiveErr} {
+	_, formatsErr := Formats(ctx, FromPrimary())
+	for _, err := range []error{readErr, writeErr, sensitiveErr, formatsErr} {
 		if !errors.Is(err, ErrUnsupported) || errors.Is(err, ErrUnavailable) {
 			t.Errorf("got %v, want only ErrUnsupported", err)
 		}
@@ -227,6 +228,7 @@ func TestFakeWaylandSilentCompositor(t *testing.T) {
 			"Read":      func(ctx context.Context) error { _, err := Read(ctx, FmtText); return err },
 			"Sensitive": func(ctx context.Context) error { _, err := Sensitive(ctx); return err },
 			"Write":     func(ctx context.Context) error { _, err := Write(ctx, FmtText, []byte("x")); return err },
+			"Formats":   func(ctx context.Context) error { _, err := Formats(ctx); return err },
 		} {
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			defer cancel()
@@ -237,7 +239,6 @@ func TestFakeWaylandSilentCompositor(t *testing.T) {
 			})
 		}
 		shortCeiling(t, 50*time.Millisecond)
-		within(t, 3*time.Second, "Formats", func() { Formats(context.Background()) })
 		within(t, 3*time.Second, "Watch", func() {
 			if d, ok := <-Watch(context.Background(), FmtText); ok {
 				t.Errorf("Watch delivered %q", d.Bytes)

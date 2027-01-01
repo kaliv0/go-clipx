@@ -95,7 +95,8 @@ func (f Format) MIME() string {
 //
 // Pass FromPrimary to enumerate the primary selection instead.
 //
-// It returns an empty slice when the clipboard is empty or unavailable.
+// An empty clipboard gives an empty slice and no error, and so does an app that
+// does not list its formats. An error means the list could not be read.
 func Formats(ctx context.Context, opts ...Option) ([]Format, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -103,7 +104,8 @@ func Formats(ctx context.Context, opts ...Option) ([]Format, error) {
 
 	lock.Lock()
 	defer lock.Unlock()
-	return normalizeFormats(enumerateFormats(ctx, newConfig(opts).sel)), nil
+	formats, err := enumerateFormats(ctx, newConfig(opts).sel)
+	return normalizeFormats(formats), err
 }
 
 // normalizeFormats de-duplicates tokens and returns them in a stable order: the

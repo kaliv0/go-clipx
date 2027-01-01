@@ -284,6 +284,7 @@ var ioCalls = map[string]func(context.Context) error{
 	"Read":      func(ctx context.Context) error { _, err := Read(ctx, FmtText); return err },
 	"Write":     func(ctx context.Context) error { _, err := Write(ctx, FmtText, []byte("x")); return err },
 	"Sensitive": func(ctx context.Context) error { _, err := Sensitive(ctx); return err },
+	"Formats":   func(ctx context.Context) error { _, err := Formats(ctx); return err },
 }
 
 // endings are the ways in which endAfter stops a call.
@@ -412,7 +413,6 @@ func TestFakeX11InterruptedWithoutCookie(t *testing.T) {
 func TestFakeX11SilentServerWatch(t *testing.T) {
 	shortLimits(t, 50*time.Millisecond, time.Minute)
 	(&fakeX11{mute: func(op byte) bool { return op == 0 }}).start(t)
-	within(t, time.Second, "Formats", func() { Formats(context.Background()) })
 	startWatch(t, FmtText)
 }
 
@@ -677,6 +677,33 @@ func TestX11WriteOutlivesLimits(t *testing.T) {
 	default:
 	}
 	incrRead(t, selClipboard, want)
+}
+
+// An empty clipboard and an app that lists no formats are not errors.
+func TestFormatsNothingListed(t *testing.T) {
+	for name, start := range map[string]func(*testing.T){
+		"X11, empty": func(t *testing.T) {
+			f := &fakeX11{}
+			f.start(t)
+			f.setCopy(nil)
+		},
+		"X11, refuses TARGETS": func(t *testing.T) {
+			(&fakeX11{fault: func(request string) string {
+				if request == "TARGETS" {
+					return "refuse"
+				}
+				return ""
+			}}).start(t)
+		},
+		"Wayland, empty": func(t *testing.T) { (&fakeWayland{}).start(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			start(t)
+			if fs, err := Formats(t.Context()); len(fs) != 0 || err != nil {
+				t.Errorf("Formats = %v, %v, want nothing and no error", fs, err)
+			}
+		})
+	}
 }
 
 func TestFakeX11TargetsError(t *testing.T) {

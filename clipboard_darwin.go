@@ -110,15 +110,15 @@ func newAutoreleasePool() (drain func()) {
 
 // enumerateFormats reports the formats currently on the clipboard by reading the
 // general pasteboard's advertised types and mapping each to a Format.
-func enumerateFormats(ctx context.Context, sel selection) []Format {
+func enumerateFormats(ctx context.Context, sel selection) ([]Format, error) {
 	if sel == selPrimary {
-		return nil
+		return nil, errUnsupported // no primary selection on macOS
 	}
 	defer newAutoreleasePool()()
 	pasteboard := objc.ID(class_NSPasteboard).Send(sel_generalPasteboard)
 	types := pasteboard.Send(sel_types)
 	if types == 0 {
-		return nil
+		return nil, nil
 	}
 	n := int(objc.ID(types).Send(sel_count))
 	out := make([]Format, 0, n)
@@ -128,7 +128,7 @@ func enumerateFormats(ctx context.Context, sel selection) []Format {
 			out = append(out, f)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // darwinNativeTypes aliases a portable MIME type to the pasteboard type other
