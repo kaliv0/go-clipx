@@ -61,11 +61,11 @@ jobs:
       run: |
         go build -o clipx cmd/clipx/main.go
 
-    - name: Run Tests with CGO_ENABLED=1
+    - name: Run tests with the race detector (needs Cgo on Linux)
       run: |
         CGO_ENABLED=1 go test -v -race -covermode=atomic .
 
-    - name: Run Tests with CGO_ENABLED=0
+    - name: Run tests without Cgo
       run: |
         CGO_ENABLED=0 go test -v -covermode=atomic .
 
