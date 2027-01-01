@@ -28,8 +28,8 @@ import (
 
 // The time limits on X11 and Wayland. They are fixed, treat them as constants.
 var (
-	// How long a call may take. Both values are provisional and not based on
-	// measurements. The probes of Init have only the total, as it keeps their
+	// How long a call may take. Both values are not based on
+	// measurements and may change. The probes of Init have only the total, as it keeps their
 	// answer while a server may still start.
 	ioIdleTimeout  = 2 * time.Second  // without an answer or a piece of content
 	ioTotalTimeout = 10 * time.Second // even if content keeps arriving

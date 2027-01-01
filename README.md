@@ -3,7 +3,8 @@
 [![PkgGoDev](https://pkg.go.dev/badge/github.com/kaliv0/go-clipx)](https://pkg.go.dev/github.com/kaliv0/go-clipx)
 [![GitHub Actions](https://github.com/kaliv0/go-clipx/actions/workflows/build.yml/badge.svg)](https://github.com/kaliv0/go-clipx/actions/workflows/build.yml)
 
-`Clipx` is a next iteration of [golang-design/clipboard](https://github.com/golang-design/clipboard), based on v0.11.0 (`d95c794`). It is a Go library to copy and paste text, images, files and any MIME type on Linux and macOS, without Cgo.
+`Clipx` is a clipboard library for text, images, files and any other MIME type, requiring no Cgo or external binaries.
+<br>It is based on [golang-design/clipboard](https://github.com/golang-design/clipboard).
 
 ```go
 import "github.com/kaliv0/go-clipx"
@@ -15,14 +16,7 @@ import "github.com/kaliv0/go-clipx"
 go get github.com/kaliv0/go-clipx
 ```
 
-| Platform | Talks to | Needs at runtime |
-|----------|----------|------------------|
-| Linux | Wayland or X11 | a Wayland compositor with data-control, or an X server |
-| macOS | the system pasteboard | nothing |
-
-On Linux, Wayland is used when the compositor offers `ext-data-control-v1` or `wlr-data-control-unstable-v1`, and X11 (or XWayland) otherwise.
-
-Removed from upstream: Windows, Android, iOS, the browser, the BSDs, the no-Cgo stub for other platforms, the `gclip-gui` demo, and the `Loops` option. The package does not compile on other platforms.
+Runs on Linux (Wayland and X11) and macOS.
 
 ## Quick start
 
@@ -79,11 +73,11 @@ case errors.Is(err, clipx.ErrUnsupported): // this platform cannot do that
 }
 ```
 
-Every call checks `ctx` before it starts. On Linux a running read or write also stops at the deadline of `ctx`, after 2 seconds without an answer or new data, or after 10 seconds in total. It then returns `ErrUnavailable`, never partial data. Canceling `ctx` during a call returns `context.Canceled`. `Formats` returns an empty list in these cases. Calls run one at a time, and these limits and `ctx` do not cover the wait for another call. On native Wayland, possibly also through XWayland, if the app that owns the clipboard exits or closes its end early, `Read` returns only the part it sent, or `ErrNoData` if it sent nothing.
+Every call checks `ctx` before it starts. On Linux a running read or write also stops at the deadline of `ctx`, after 2 seconds without an answer or new data, or after 10 seconds in total. It then returns `ErrUnavailable`, never partial data. Canceling `ctx` during a call returns `context.Canceled`. `Formats` returns an empty list in these cases. Calls run one at a time, and these limits and `ctx` do not cover the wait for another call. On Linux `Watch` neither waits nor holds up other calls. On native Wayland, possibly also through XWayland, if the app that owns the clipboard exits or closes its end early, `Read` returns only the part it sent, or `ErrNoData` if it sent nothing.
 
 `Init` has no `ctx`. On Linux it waits up to 10 seconds each for Wayland and X11 to answer, as they may still be starting. If one does not accept connections yet, `Init` does not wait for it.
 
-The 2 and 10 seconds are provisional and may change.
+The 2 and 10 seconds may change in a later version.
 
 ## Formats
 
@@ -117,7 +111,7 @@ paths, err := clipx.ReadFiles(ctx)
 
 ## Watch
 
-`Watch` reports changes until `ctx` is canceled. Pass one or more formats, or none for text, images and files. Linux reports changes as they happen. macOS, and an X11 server without the XFIXES extension, are checked every 250 milliseconds. Content that is already there when `Watch` starts is not reported. On X11 the same content copied twice in a row is reported once.
+`Watch` reports changes until `ctx` is canceled. The channel closes once it has stopped, and a change that was not received by then may be dropped. Pass one or more formats, or none for text, images and files. Linux reports changes as they happen. macOS, and an X11 server without the XFIXES extension, are checked every 250 milliseconds. Content that is already there when `Watch` starts is not reported. On Linux the same content copied twice in a row is reported once.
 
 ```go
 for data := range clipx.Watch(ctx, clipx.FmtText) {
@@ -144,6 +138,17 @@ for data := range clipx.Watch(ctx, clipx.FmtText) {
 // Returns ErrUnsupported on macOS and on Wayland compositors without primary selection support.
 sel, err := clipx.Read(ctx, clipx.FmtText, clipx.FromPrimary())
 ```
+
+## Platforms
+
+| Platform | Talks to | Needs at runtime |
+|----------|----------|------------------|
+| Linux | Wayland or X11 | a Wayland compositor with data-control, or an X server |
+| macOS | the system pasteboard | nothing |
+
+On Linux, Wayland is used when the compositor offers `ext-data-control-v1` or `wlr-data-control-unstable-v1`, and X11 (or XWayland) otherwise.
+
+`Clipx` started from upstream v0.11.0 (`d95c794`). Removed since then: Windows, Android, iOS, the browser, the BSDs, the no-Cgo stub for other platforms, the `gclip-gui` demo, and the `Loops` option. The package does not compile on other platforms.
 
 ## Cheat sheet
 
@@ -173,4 +178,5 @@ go install github.com/kaliv0/go-clipx/cmd/clipx@latest
 
 ## See also
 
-`clipx` is made for [Homie](https://github.com/kaliv0/homie), a terminal-based clipboard manager.
+- [ARCHITECTURE.md](ARCHITECTURE.md) explains how `clipx` works inside.
+- For a full app built on `clipx`, see [Homie](https://github.com/kaliv0/homie), a terminal-based clipboard manager.

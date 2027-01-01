@@ -25,7 +25,7 @@ why:
 
 	switch {
 	case errors.Is(err, clipx.ErrNoData):      // nothing on the clipboard in this format
-	case errors.Is(err, clipx.ErrUnavailable): // no clipboard to reach
+	case errors.Is(err, clipx.ErrUnavailable): // no clipboard to reach, or no answer in time
 	case errors.Is(err, clipx.ErrUnsupported): // this platform cannot do that
 	}
 
@@ -252,7 +252,7 @@ var (
 // talk to: on Linux, neither a Wayland compositor offering data-control nor an
 // X server. It waits up to 10 seconds for each of the two to answer, as they may
 // still be starting, but does not wait for one that does not accept connections
-// yet. That limit is provisional and may change. After a failed Init, Read and
+// yet. That limit may change in a later version. After a failed Init, Read and
 // Write return errors and Watch delivers nothing.
 func Init() error {
 	initOnce.Do(func() {
@@ -270,7 +270,7 @@ func Init() error {
 //
 // On X11 and Wayland, Read fails with ErrUnavailable if nothing arrives for 2
 // seconds, or if the content is not complete after 10 seconds or at the deadline
-// of ctx. Both limits are provisional and may change. If ctx is canceled while
+// of ctx. Both limits may change in a later version. If ctx is canceled while
 // Read runs, it returns context.Canceled.
 //
 // On native Wayland, possibly also through XWayland, if the app that owns the
@@ -439,9 +439,9 @@ func toPNG(buf []byte) []byte {
 	return out.Bytes()
 }
 
-// ReadFiles returns the paths of the files currently on the clipboard, or nil
-// if it holds no file list. It is Read(FmtFiles) with the text/uri-list body
-// parsed into paths:
+// ReadFiles returns the paths of the files currently on the clipboard, or
+// ErrNoData if it holds no file list. It is Read(FmtFiles) with the text/uri-list
+// body parsed into paths:
 //
 //	paths, _ := clipx.ReadFiles(ctx)
 //	for _, path := range paths {
@@ -449,7 +449,7 @@ func toPNG(buf []byte) []byte {
 //	}
 //
 // A URI that does not name a local file is skipped rather than guessed at, so
-// the result can be shorter than what the clipboard holds.
+// the result can be shorter than what the clipboard holds, or empty.
 func ReadFiles(ctx context.Context, opts ...Option) ([]string, error) {
 	buf, err := Read(ctx, FmtFiles, opts...)
 	if err != nil {
@@ -494,9 +494,10 @@ type Data struct {
 var watchInterval = 250 * time.Millisecond
 
 // Watch reports each change to the clipboard in the given formats until ctx is
-// canceled, and then closes the channel. Each value carries the format it was
-// seen in, so one Watch can observe several formats; with none given, it
-// observes FmtText, FmtImage and FmtFiles.
+// canceled. The channel closes once Watch has stopped, and a change that was not
+// received by then may be dropped. Each value carries the format it was seen in,
+// so one Watch can observe several formats; with none given, it observes FmtText,
+// FmtImage and FmtFiles.
 //
 //	for data := range clipx.Watch(ctx, clipx.FmtText) {
 //		fmt.Println(string(data.Bytes))
@@ -504,7 +505,7 @@ var watchInterval = 250 * time.Millisecond
 //
 // Content that is on the clipboard when Watch starts is not reported. Linux
 // reports changes as they happen. macOS, and an X11 server without the XFIXES
-// extension, are checked every 250 milliseconds. On X11 the same content copied
+// extension, are checked every 250 milliseconds. On Linux the same content copied
 // twice in a row is reported once.
 //
 // Data.Sensitive says whether a copy was marked by a password manager. On
