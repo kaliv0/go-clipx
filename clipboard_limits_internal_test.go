@@ -410,6 +410,34 @@ func TestFakeX11InterruptedWithoutCookie(t *testing.T) {
 	}
 }
 
+// A call that waits for a stuck one ends with its own ctx.
+func TestWaitForOtherCall(t *testing.T) {
+	(&fakeX11{mute: func(op byte) bool { return op == 0 }}).start(t)
+	stuckCtx, end := context.WithCancel(context.Background())
+	stuck := make(chan struct{})
+	go func() {
+		defer close(stuck)
+		Read(stuckCtx, FmtText)
+	}()
+	defer func() { end(); <-stuck }()
+	waitFor(t, "the stuck call", func() bool { return len(lock) == 1 })
+	for name, call := range ioCalls {
+		for _, by := range []string{"ctx deadline", "cancel"} {
+			ctx, want := endAfter(t, by, 30*time.Millisecond, nil)
+			within(t, time.Second, name, func() {
+				if err := call(ctx); !errors.Is(err, want) {
+					t.Errorf("%s, %s = %v, want %v", name, by, err, want)
+				}
+			})
+		}
+	}
+	select {
+	case <-stuck:
+		t.Error("the stuck call ended too early")
+	default:
+	}
+}
+
 func TestFakeX11SilentServerWatch(t *testing.T) {
 	shortLimits(t, 50*time.Millisecond, time.Minute)
 	(&fakeX11{mute: func(op byte) bool { return op == 0 }}).start(t)

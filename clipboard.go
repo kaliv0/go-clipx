@@ -235,7 +235,8 @@ var (
 	// concurrent read can even cause panic, use a global lock to
 	// guarantee one read at a time. Watch takes it only on macOS, as on
 	// Linux every call has its own connection.
-	lock      = sync.Mutex{}
+	// A channel, so that waiting for it can end with ctx.
+	lock      = make(chan struct{}, 1)
 	initOnce  sync.Once
 	initError error
 )
@@ -261,6 +262,21 @@ func Init() error {
 	return initError
 }
 
+// acquire takes the package lock, or fails if ctx ends first.
+func acquire(ctx context.Context) error {
+	select {
+	case lock <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return ctx.Err()
+		}
+		return errUnavailable
+	}
+}
+
+func release() { <-lock }
+
 // Read returns what is on the clipboard in format t, or ErrNoData if the
 // clipboard holds nothing in that format.
 //
@@ -273,6 +289,9 @@ func Init() error {
 // of ctx. Both limits may change in a later version. If ctx is canceled while
 // Read runs, it returns context.Canceled.
 //
+// Calls run one at a time. Waiting for another call ends with ctx in the same way,
+// but the two limits do not cover it.
+//
 // On native Wayland, possibly also through XWayland, if the app that owns the
 // clipboard exits or closes its end early, Read returns only the part it sent,
 // or ErrNoData if it sent nothing.
@@ -283,8 +302,10 @@ func Read(ctx context.Context, t Format, opts ...Option) ([]byte, error) {
 		return nil, err
 	}
 
-	lock.Lock()
-	defer lock.Unlock()
+	if err := acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer release()
 
 	buf, err := read(ctx, newConfig(opts).sel, t)
 	if err != nil {
@@ -378,8 +399,10 @@ func WriteAll(ctx context.Context, opts ...Option) (<-chan struct{}, error) {
 		return nil, err
 	}
 
-	lock.Lock()
-	defer lock.Unlock()
+	if err := acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer release()
 
 	c := newConfig(opts)
 	items := normalizeItems(c.items)

@@ -127,7 +127,7 @@ Where new code goes:
 
 ### The package lock
 
-`Read`, `WriteAll`, `Formats` and `Sensitive` take one lock, so these calls run one at a time. Concurrent reads can crash on macOS. Waiting for the lock ignores `ctx`.
+`Read`, `WriteAll`, `Formats` and `Sensitive` take one lock, so these calls run one at a time. Concurrent reads can crash on macOS. The lock is a channel, so waiting for it ends with `ctx`.
 
 `Watch` takes the lock only on macOS, for each read. On Linux it uses its own connections, so an app that hangs does not hold up a `Write`.
 
@@ -270,7 +270,7 @@ Check these before changing the code they concern.
 
 **Connections and goroutines**
 
-- No call waits forever for another program. Every wait has a time limit or ends with `ctx`, except waiting for the package lock.
+- No call waits forever for another program. Every wait has a time limit or ends with `ctx`.
 - X11 and Wayland `Watch` never take the package lock.
 - On X11, listening and reading use separate connections.
 - `Watch` closes its channel only after its goroutines have ended.
@@ -305,7 +305,7 @@ These are accepted. `clipx` is made for what [Homie](https://github.com/kaliv0/h
 
 **All platforms**
 
-- **Waiting for another call ignores `ctx`.** A call with a short deadline can still wait for one that is running.
+- **A call without a deadline can wait longer than the time limits**, as they do not cover the wait for other calls.
 
 **Linux**
 

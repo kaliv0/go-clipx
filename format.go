@@ -102,8 +102,10 @@ func Formats(ctx context.Context, opts ...Option) ([]Format, error) {
 		return nil, err
 	}
 
-	lock.Lock()
-	defer lock.Unlock()
+	if err := acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer release()
 	formats, err := enumerateFormats(ctx, newConfig(opts).sel)
 	return normalizeFormats(formats), err
 }

@@ -38,8 +38,10 @@ func Sensitive(ctx context.Context, opts ...Option) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	lock.Lock()
-	defer lock.Unlock()
+	if err := acquire(ctx); err != nil {
+		return false, err
+	}
+	defer release()
 	return sensitive(ctx, newConfig(opts).sel)
 }
 
