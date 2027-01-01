@@ -6,10 +6,6 @@
 `Clipx` is a clipboard library for text, images, files and any other MIME type, requiring no Cgo or external binaries.
 <br>It is based on [golang-design/clipboard](https://github.com/golang-design/clipboard).
 
-```go
-import "github.com/kaliv0/go-clipx"
-```
-
 ## Install
 
 ```bash
