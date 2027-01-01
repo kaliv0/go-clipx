@@ -26,19 +26,27 @@ import (
 	"time"
 )
 
-// How long a call may take on X11 and Wayland. Both values are provisional and
-// not based on measurements. They are vars only for tests. The probes of Init
-// have only the total, as it keeps their answer while a server may still start.
+// The time limits on X11 and Wayland. They are fixed, treat them as constants.
 var (
+	// How long a call may take. Both values are provisional and not based on
+	// measurements. The probes of Init have only the total, as it keeps their
+	// answer while a server may still start.
 	ioIdleTimeout  = 2 * time.Second  // without an answer or a piece of content
 	ioTotalTimeout = 10 * time.Second // even if content keeps arriving
-)
 
-// pasteStallTimeout is how long a paste may make no progress before it is
-// dropped: on X11 between two chunks of a large (INCR) transfer, on Wayland once
-// the content is replaced. An X server that does not take the next piece within
-// it ends the whole write. It is a var only for tests.
-var pasteStallTimeout = 5 * time.Second
+	// pasteStallTimeout is how long a paste may make no progress before it is
+	// dropped: on X11 between two chunks of a large (INCR) transfer, on Wayland once
+	// the content is replaced. An X server that does not take the next piece within
+	// it ends the whole write.
+	pasteStallTimeout = 5 * time.Second
+
+	// sensitiveTimeout limits each check Watch makes.
+	sensitiveTimeout = time.Second
+
+	// wlReconnectInterval is the wait before each attempt to replace a lost
+	// connection.
+	wlReconnectInterval = time.Second
+)
 
 // ioDeadline is when a call should give up at the latest: the caller's deadline
 // when it has one and it is sooner, and ioTotalTimeout from now otherwise.
@@ -278,9 +286,6 @@ func watch(ctx context.Context, sel selection, t Format) <-chan Data {
 	}()
 	return recv
 }
-
-// sensitiveTimeout limits each check Watch makes. It is a var only for tests.
-var sensitiveTimeout = time.Second
 
 // sensitiveOrUnknown is the check of the X11 watcher. It retries a failure twice
 // and then answers true, as the content could be a password.

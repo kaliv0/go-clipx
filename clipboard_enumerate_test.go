@@ -8,8 +8,8 @@ package clipx_test
 
 import (
 	"context"
+	"slices"
 	"testing"
-	"time"
 
 	"github.com/kaliv0/go-clipx"
 )
@@ -21,7 +21,7 @@ func TestFormatsEnumerate(t *testing.T) {
 
 	// A built-in format is reported after it is written.
 	clipx.Write(context.TODO(), clipx.FmtText, []byte("enumerate-text"))
-	if fs := waitForFormat(clipx.FmtText); !containsFormat(fs, clipx.FmtText) {
+	if fs, _ := clipx.Formats(context.TODO()); !slices.Contains(fs, clipx.FmtText) {
 		t.Fatalf("Formats() after writing FmtText = %v, want it to include FmtText", fs)
 	}
 
@@ -29,34 +29,10 @@ func TestFormatsEnumerate(t *testing.T) {
 	// carries its MIME identity.
 	html := clipx.Register("text/html")
 	clipx.Write(context.TODO(), html, []byte("<b>enumerate</b>"))
-	fs := waitForFormat(html)
-	if !containsFormat(fs, html) {
+	if fs, _ := clipx.Formats(context.TODO()); !slices.Contains(fs, html) {
 		t.Fatalf("Formats() after writing text/html = %v, want it to include the html token", fs)
 	}
 	if html.MIME() != "text/html" {
 		t.Fatalf("html token MIME() = %q, want text/html", html.MIME())
 	}
-}
-
-func containsFormat(fs []clipx.Format, want clipx.Format) bool {
-	for _, f := range fs {
-		if f == want {
-			return true
-		}
-	}
-	return false
-}
-
-// waitForFormat polls Formats() until it includes want (or a timeout), absorbing
-// any brief delay between a write taking effect and a fresh enumeration seeing
-// it.
-func waitForFormat(want clipx.Format) []clipx.Format {
-	var fs []clipx.Format
-	for i := 0; i < 50; i++ {
-		if fs, _ = clipx.Formats(context.TODO()); containsFormat(fs, want) {
-			return fs
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return fs
 }

@@ -490,7 +490,8 @@ type Data struct {
 
 // watchInterval is how often Watch checks the clipboard on macOS, and on an X11
 // server without XFIXES. On X11 it is also the wait after an empty read.
-const watchInterval = 250 * time.Millisecond
+// It is fixed, treat it as a constant.
+var watchInterval = 250 * time.Millisecond
 
 // Watch reports each change to the clipboard in the given formats until ctx is
 // canceled, and then closes the channel. Each value carries the format it was

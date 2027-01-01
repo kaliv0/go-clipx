@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,15 +58,12 @@ func TestFilesFormatIsEnumerated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Formats: %v", err)
 	}
-	for _, f := range formats {
-		if f == clipx.FmtFiles {
-			if got := f.MIME(); got != "text/uri-list" {
-				t.Fatalf("FmtFiles.MIME() = %q, want %q", got, "text/uri-list")
-			}
-			return
-		}
+	if !slices.Contains(formats, clipx.FmtFiles) {
+		t.Fatalf("Formats() = %v, want it to include FmtFiles after WriteFiles", formats)
 	}
-	t.Fatalf("Formats() = %v, want it to include FmtFiles after WriteFiles", formats)
+	if got := clipx.FmtFiles.MIME(); got != "text/uri-list" {
+		t.Fatalf("FmtFiles.MIME() = %q, want %q", got, "text/uri-list")
+	}
 }
 
 // TestReadFilesRawBytes checks the portable byte encoding the format is

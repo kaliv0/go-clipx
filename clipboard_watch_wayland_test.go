@@ -9,48 +9,6 @@ import (
 	"time"
 )
 
-func reconnectEvery(t *testing.T, d time.Duration) {
-	old := wlReconnectInterval
-	wlReconnectInterval = d
-	t.Cleanup(func() { wlReconnectInterval = old })
-}
-
-// startWatch ends the watch with the test, before shortened intervals are restored.
-func startWatch(t *testing.T, opts ...Option) <-chan Data {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	var ch <-chan Data
-	within(t, 3*time.Second, "Watch setup", func() { ch = Watch(ctx, opts...) })
-	t.Cleanup(func() {
-		cancel()
-		within(t, 3*time.Second, "canceled Watch", func() {
-			for range ch {
-			}
-		})
-	})
-	return ch
-}
-
-func waitFor(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	for end := time.Now().Add(3 * time.Second); !cond(); time.Sleep(time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatalf("no %s within 3s", what)
-		}
-	}
-}
-
-func expect(t *testing.T, ch <-chan Data, want string, secret bool) {
-	t.Helper()
-	within(t, 3*time.Second, "delivery of "+want, func() {
-		d, ok := <-ch
-		if !ok || string(d.Bytes) != want || d.Format != FmtText || d.Sensitive != secret {
-			t.Errorf("Watch delivered (%q, format %d, sensitive %v, %v), want %q, sensitive %v",
-				d.Bytes, d.Format, d.Sensitive, ok, want, secret)
-		}
-	})
-}
-
 func TestFakeWaylandWatchSensitive(t *testing.T) {
 	answers := make(chan string, 3)
 	f := &fakeWayland{receive: func(p *os.File) { content(<-answers)(p) }}

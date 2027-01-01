@@ -109,9 +109,8 @@ func (f *fakeX11) start(t *testing.T) {
 	t.Cleanup(func() { l.Close() })
 	t.Setenv("DISPLAY", "127.0.0.1:"+strconv.Itoa(l.Addr().(*net.TCPAddr).Port-6000))
 	t.Setenv("XAUTHORITY", filepath.Join(t.TempDir(), "none"))
-	old := useWayland
-	useWayland = false
-	t.Cleanup(func() { useWayland = old })
+	setFor(t, &useWayland, false)
+	setFor(t, &watchInterval, 50*time.Millisecond)
 	if f.fault == nil {
 		f.fault = func(string) string { return "" }
 	}

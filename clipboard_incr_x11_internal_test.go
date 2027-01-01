@@ -88,54 +88,21 @@ func incrFinish(t *testing.T, x *x11conn, prop uint32, want []byte) {
 	incrCompare(t, got, err, want)
 }
 
-func setStallTimeout(t *testing.T, d time.Duration) {
-	old := pasteStallTimeout
-	pasteStallTimeout = d
-	t.Cleanup(func() { pasteStallTimeout = old })
-}
-
-// fired waits for the value on the channel of a write, and closed for its end.
-func fired(t *testing.T, changed <-chan struct{}, within time.Duration) {
-	t.Helper()
-	select {
-	case _, ok := <-changed:
-		if !ok {
-			t.Fatal("the channel of the write was closed without a value")
-		}
-	case <-time.After(within):
-		t.Fatalf("the channel of the write did not fire within %v", within)
-	}
-}
-
-func closed(t *testing.T, changed <-chan struct{}, within time.Duration) {
-	t.Helper()
-	select {
-	case _, ok := <-changed:
-		if ok {
-			t.Fatal("the channel of the write fired twice")
-		}
-	case <-time.After(within):
-		t.Fatalf("the channel of the write was not closed within %v", within)
-	}
-}
-
 func selectionOwner(t *testing.T, x *x11conn) uint32 {
 	t.Helper()
 	sel, _ := x.intern("CLIPBOARD")
-	seq, _ := x.send(x11wire.GetSelectionOwner(sel))
-	p, err := x.reply(seq)
+	owner, err := x.selectionOwner(sel)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p.SelectionOwner()
+	return owner
 }
 
 // waitWindowGone waits until the connection that owns the window is closed.
 func waitWindowGone(t *testing.T, x *x11conn, window uint32) {
 	t.Helper()
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		seq, _ := x.send(x11wire.GetProperty(false, window, x11wire.AtomATOM, 0, 0, 0))
-		if _, err := x.reply(seq); err != nil {
+		if _, err := x.roundTrip(x11wire.GetProperty(false, window, x11wire.AtomATOM, 0, 0, 0)); err != nil {
 			return
 		}
 	}
@@ -655,8 +622,8 @@ func TestX11SlowRequestor(t *testing.T) {
 	incrCompare(t, got, nil, want)
 }
 
-// TestX11ChannelAfterConnectionError checks that a lost X server ends the channel too.
-func TestX11ChannelAfterConnectionError(t *testing.T) {
+// TestFakeX11ChannelAfterConnectionError checks that a lost X server ends the channel too.
+func TestFakeX11ChannelAfterConnectionError(t *testing.T) {
 	client, server := net.Pipe()
 	x := &x11conn{c: client, r: bufio.NewReader(client), stall: time.Second}
 	server.Close()

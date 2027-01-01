@@ -35,6 +35,56 @@ func timed(t *testing.T, low, high time.Duration, fn func()) {
 	}
 }
 
+// The limits are variables only so that tests can shorten them.
+func TestTimeLimits(t *testing.T) {
+	for _, l := range []struct {
+		name      string
+		got, want time.Duration
+	}{
+		{"ioIdleTimeout", ioIdleTimeout, 2 * time.Second},
+		{"ioTotalTimeout", ioTotalTimeout, 10 * time.Second},
+		{"pasteStallTimeout", pasteStallTimeout, 5 * time.Second},
+		{"sensitiveTimeout", sensitiveTimeout, time.Second},
+		{"wlReconnectInterval", wlReconnectInterval, time.Second},
+		{"watchInterval", watchInterval, 250 * time.Millisecond},
+	} {
+		if l.got != l.want {
+			t.Errorf("%s = %v, want %v", l.name, l.got, l.want)
+		}
+	}
+}
+
+// TestDeadlineBoundsTheRead checks a caller's deadline actually shortens the
+// wire wait rather than being ignored in favor of the package ceiling.
+//
+// This is a unit test on the deadline calculation. TestStalledRead and
+// TestTricklingOwnerHitsTotal do end-to-end reads from an uncooperative owner.
+func TestDeadlineBoundsTheRead(t *testing.T) {
+	ceiling := time.Now().Add(ioTotalTimeout)
+
+	// A deadline sooner than the ceiling wins: that is the point of taking a
+	// context, and before this the ceiling was the only answer available.
+	soon := time.Now().Add(200 * time.Millisecond)
+	ctx, cancel := context.WithDeadline(context.Background(), soon)
+	defer cancel()
+	if got := ioDeadline(ctx); !got.Equal(soon) {
+		t.Fatalf("ioDeadline with a 200ms deadline = %v, want the caller's %v", got, soon)
+	}
+
+	// A deadline beyond the ceiling does not extend it: a caller cannot ask this
+	// package to sit on a wire read for an hour.
+	far, cancelFar := context.WithDeadline(context.Background(), time.Now().Add(time.Hour))
+	defer cancelFar()
+	if got := ioDeadline(far); got.After(ceiling.Add(time.Second)) {
+		t.Fatalf("ioDeadline with an hour-long deadline = %v, want it capped near %v", got, ceiling)
+	}
+
+	// No deadline at all keeps the previous behavior.
+	if got := ioDeadline(context.Background()); got.Before(time.Now().Add(ioTotalTimeout / 2)) {
+		t.Fatalf("ioDeadline without a deadline = %v, want about %v out", got, ioTotalTimeout)
+	}
+}
+
 // Progress right around a cancel must not give the I/O more time.
 func TestIOLimitProgressAfterCancel(t *testing.T) {
 	for range 100 {
@@ -172,8 +222,8 @@ func TestTricklingOwnerHitsTotal(t *testing.T) {
 	}
 }
 
-// TestX11LateOwner has the owner and then the server answer just in time.
-func TestX11LateOwner(t *testing.T) {
+// TestFakeX11LateOwner has the owner and then the server answer just in time.
+func TestFakeX11LateOwner(t *testing.T) {
 	const idle, late = 600 * time.Millisecond, 350 * time.Millisecond
 	shortLimits(t, idle, time.Minute)
 	f := &fakeX11{
@@ -285,7 +335,7 @@ func TestFakeX11Interrupted(t *testing.T) {
 }
 
 // A listener with a full queue leaves new connections without an answer.
-func TestX11InterruptedConnect(t *testing.T) {
+func TestFakeX11InterruptedConnect(t *testing.T) {
 	(&fakeX11{}).start(t) // selects the X11 backend
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 	if err != nil {
@@ -313,9 +363,9 @@ func TestX11InterruptedConnect(t *testing.T) {
 	interrupt(t)
 }
 
-// TestX11InterruptedWithoutCookie has a server refuse the cookie and then not
+// TestFakeX11InterruptedWithoutCookie has a server refuse the cookie and then not
 // answer the second attempt without one.
-func TestX11InterruptedWithoutCookie(t *testing.T) {
+func TestFakeX11InterruptedWithoutCookie(t *testing.T) {
 	(&fakeX11{}).start(t) // selects the X11 backend
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -459,8 +509,8 @@ func TestNoHookLeftOnContext(t *testing.T) {
 	}
 }
 
-// TestX11ServerStopsReading blocks the writes themselves, which a pipe does at once.
-func TestX11ServerStopsReading(t *testing.T) {
+// TestFakeX11ServerStopsReading blocks the writes themselves, which a pipe does at once.
+func TestFakeX11ServerStopsReading(t *testing.T) {
 	for name, write := range map[string]func(*x11conn) error{
 		"setup":   func(x *x11conn) error { _, _, err := x11Handshake(x.c, "", nil); return err },
 		"request": func(x *x11conn) error { _, err := x.intern("x"); return err },
@@ -509,13 +559,13 @@ func serveOnPipe(t *testing.T, stall time.Duration, maxData int, data []byte) (s
 	return server, done
 }
 
-func TestX11ServeToStoppedServer(t *testing.T) {
+func TestFakeX11ServeToStoppedServer(t *testing.T) {
 	_, done := serveOnPipe(t, 50*time.Millisecond, 200_000, make([]byte, 200_000))
 	fired(t, done, time.Second)
 	closed(t, done, time.Second)
 }
 
-func TestX11ServeToSlowServer(t *testing.T) {
+func TestFakeX11ServeToSlowServer(t *testing.T) {
 	const stall = 400 * time.Millisecond
 	data := incrData(100_000)
 	server, done := serveOnPipe(t, stall, len(data), data)
@@ -541,9 +591,9 @@ func TestX11ServeToSlowServer(t *testing.T) {
 	}
 }
 
-// TestX11NoNewPasteAfterOverwrite forges a request after the content was
+// TestFakeX11NoNewPasteAfterOverwrite forges a request after the content was
 // replaced, while a large paste of it is still running.
-func TestX11NoNewPasteAfterOverwrite(t *testing.T) {
+func TestFakeX11NoNewPasteAfterOverwrite(t *testing.T) {
 	server, done := serveOnPipe(t, time.Second, 4, []byte("password"))
 	event := func(code byte, seq uint16, fields ...uint32) {
 		t.Helper()
@@ -590,9 +640,9 @@ func TestX11NoNewPasteAfterOverwrite(t *testing.T) {
 	closed(t, done, time.Second)
 }
 
-// TestX11OwnershipOutlivesLimits checks that neither the limits nor the ctx of
+// TestFakeX11OwnershipOutlivesLimits checks that neither the limits nor the ctx of
 // Write stay on the connection.
-func TestX11OwnershipOutlivesLimits(t *testing.T) {
+func TestFakeX11OwnershipOutlivesLimits(t *testing.T) {
 	(&fakeX11{}).start(t)
 	shortLimits(t, 200*time.Millisecond, 200*time.Millisecond)
 	ctx, cancel := context.WithCancel(context.Background())

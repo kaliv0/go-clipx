@@ -50,7 +50,7 @@ func ExampleWatch() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*2)
 	defer cancel()
 
-	changed := clipx.Watch(context.Background(), clipx.FmtText)
+	changed := clipx.Watch(ctx, clipx.FmtText)
 	go func(ctx context.Context) {
 		clipx.Write(ctx, clipx.FmtText, []byte("你好，world"))
 	}(ctx)

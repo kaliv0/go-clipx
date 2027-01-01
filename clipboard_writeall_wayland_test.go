@@ -11,7 +11,6 @@ package clipx
 import (
 	"bytes"
 	"context"
-	"os"
 	"os/exec"
 	"testing"
 	"time"
@@ -24,12 +23,7 @@ import (
 // An independent wl-paste asks for each type in turn, which is also the real use
 // case. Runs under headless sway; skips off-Wayland or without wl-clipboard.
 func TestWaylandWriteAll(t *testing.T) {
-	if os.Getenv("WAYLAND_DISPLAY") == "" {
-		t.Skip("not a Wayland session (WAYLAND_DISPLAY unset)")
-	}
-	if _, err := exec.LookPath("wl-paste"); err != nil {
-		t.Skip("wl-paste not found")
-	}
+	wlReady(t, "wl-paste")
 
 	const mime = "application/x.golang-design.clipboard-wl-writeall"
 	plain := []byte("plain text")

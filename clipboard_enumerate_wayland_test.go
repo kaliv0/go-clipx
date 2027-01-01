@@ -11,8 +11,8 @@ package clipx
 import (
 	"bytes"
 	"context"
-	"os"
 	"os/exec"
+	"slices"
 	"testing"
 	"time"
 )
@@ -22,12 +22,7 @@ import (
 // (mapped to a registered Format) from the current selection's offer. Runs under
 // headless sway; skips off-Wayland or without wl-clipboard.
 func TestWaylandFormatsEnumerate(t *testing.T) {
-	if os.Getenv("WAYLAND_DISPLAY") == "" {
-		t.Skip("not a Wayland session (WAYLAND_DISPLAY unset)")
-	}
-	if _, err := exec.LookPath("wl-copy"); err != nil {
-		t.Skip("wl-copy not found")
-	}
+	wlReady(t, "wl-copy")
 
 	const mime = "application/x.golang-design.enumerate"
 	cmd := exec.Command("wl-copy", "--type", mime)
@@ -40,18 +35,9 @@ func TestWaylandFormatsEnumerate(t *testing.T) {
 	want := Register(mime)
 	// enumerateFormats() routes on useWayland, which is only set by Init() and
 	// unset in this unit test.
-	old := useWayland
-	useWayland = true
-	t.Cleanup(func() { useWayland = old })
+	setFor(t, &useWayland, true)
 	fs := enumerateFormats(context.Background(), selClipboard)
-	found := false
-	for _, f := range fs {
-		if f == want {
-			found = true
-			break
-		}
-	}
-	if !found {
+	if !slices.Contains(fs, want) {
 		t.Fatalf("enumerateFormats() = %v, want it to include the %s token %v", fs, mime, want)
 	}
 }

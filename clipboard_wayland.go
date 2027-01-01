@@ -810,10 +810,6 @@ func wlServeSend(owned context.Context, fd int, buf []byte, stall time.Duration)
 	}
 }
 
-// wlReconnectInterval is the wait before each attempt to replace a lost
-// connection. It is a var only for tests.
-var wlReconnectInterval = time.Second
-
 // wlWatcher is one connection of wlWatch.
 type wlWatcher struct {
 	w        *wlConn

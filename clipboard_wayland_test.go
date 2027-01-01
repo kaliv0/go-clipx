@@ -81,12 +81,7 @@ func TestDataControlBind(t *testing.T) {
 // backend. Runs under headless sway in CI; skips off-Wayland or without
 // wl-copy.
 func TestWaylandReadText(t *testing.T) {
-	if os.Getenv("WAYLAND_DISPLAY") == "" {
-		t.Skip("not a Wayland session (WAYLAND_DISPLAY unset)")
-	}
-	if _, err := exec.LookPath("wl-copy"); err != nil {
-		t.Skip("wl-copy not found")
-	}
+	wlReady(t, "wl-copy")
 
 	const want = "hello-wayland-read"
 	if err := exec.Command("wl-copy", want).Run(); err != nil {
@@ -108,12 +103,7 @@ func TestWaylandReadText(t *testing.T) {
 // It also checks the returned channel closes when another client takes the
 // selection. Runs under headless sway; skips off-Wayland or without wl-clipboard.
 func TestWaylandWriteText(t *testing.T) {
-	if os.Getenv("WAYLAND_DISPLAY") == "" {
-		t.Skip("not a Wayland session (WAYLAND_DISPLAY unset)")
-	}
-	if _, err := exec.LookPath("wl-paste"); err != nil {
-		t.Skip("wl-paste not found")
-	}
+	wlReady(t, "wl-paste")
 
 	const want = "hello-wayland-write"
 	done, err := wlWrite(context.Background(), selClipboard, FmtText, []byte(want))
@@ -145,12 +135,7 @@ func TestWaylandWriteText(t *testing.T) {
 // new clipboard value set by wl-copy is delivered on the channel. Runs under
 // headless sway; skips off-Wayland or without wl-clipboard.
 func TestWaylandWatch(t *testing.T) {
-	if os.Getenv("WAYLAND_DISPLAY") == "" {
-		t.Skip("not a Wayland session (WAYLAND_DISPLAY unset)")
-	}
-	if _, err := exec.LookPath("wl-copy"); err != nil {
-		t.Skip("wl-copy not found")
-	}
+	wlReady(t, "wl-copy")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := wlWatch(ctx, selClipboard, FmtText)

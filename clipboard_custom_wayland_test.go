@@ -11,7 +11,6 @@ package clipx
 import (
 	"bytes"
 	"context"
-	"os"
 	"os/exec"
 	"testing"
 	"time"
@@ -26,12 +25,7 @@ var rawCustom = []byte{0x00, 0x01, 0x02, 0xff, 0xfe, 'h', 'i', 0x00, 0x80}
 // verbatim, which an independent client (wl-paste --type) reads back. Runs under
 // headless sway; skips off-Wayland or without wl-clipboard.
 func TestWaylandCustomWrite(t *testing.T) {
-	if os.Getenv("WAYLAND_DISPLAY") == "" {
-		t.Skip("not a Wayland session (WAYLAND_DISPLAY unset)")
-	}
-	if _, err := exec.LookPath("wl-paste"); err != nil {
-		t.Skip("wl-paste not found")
-	}
+	wlReady(t, "wl-paste")
 
 	const mime = "application/x.golang-design.clipboard-wl-write"
 	f := Register(mime)
@@ -54,12 +48,7 @@ func TestWaylandCustomWrite(t *testing.T) {
 // stdin, and the backend reads the bytes back verbatim. Runs under headless
 // sway; skips off-Wayland or without wl-clipboard.
 func TestWaylandCustomRead(t *testing.T) {
-	if os.Getenv("WAYLAND_DISPLAY") == "" {
-		t.Skip("not a Wayland session (WAYLAND_DISPLAY unset)")
-	}
-	if _, err := exec.LookPath("wl-copy"); err != nil {
-		t.Skip("wl-copy not found")
-	}
+	wlReady(t, "wl-copy")
 
 	const mime = "application/x.golang-design.clipboard-wl-read"
 	cmd := exec.Command("wl-copy", "--type", mime)

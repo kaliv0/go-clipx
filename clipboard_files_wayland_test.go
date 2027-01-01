@@ -10,7 +10,6 @@ package clipx
 
 import (
 	"context"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -24,12 +23,7 @@ import (
 //
 // Runs under headless sway; skips off-Wayland or without wl-clipboard.
 func TestWaylandFiles(t *testing.T) {
-	if os.Getenv("WAYLAND_DISPLAY") == "" {
-		t.Skip("not a Wayland session (WAYLAND_DISPLAY unset)")
-	}
-	if _, err := exec.LookPath("wl-paste"); err != nil {
-		t.Skip("wl-paste not found")
-	}
+	wlReady(t, "wl-paste")
 
 	paths := []string{"/tmp/a file.txt", "/tmp/ünïcode.txt"}
 	if _, err := wlWriteAll(context.Background(), selClipboard, []Item{

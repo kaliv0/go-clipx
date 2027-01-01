@@ -14,10 +14,25 @@ import (
 	"image/jpeg" // also registers the JPEG decoder used by Write's normalization
 	"image/png"
 	"testing"
-	"time"
 
 	"github.com/kaliv0/go-clipx"
 )
+
+// testJPEG returns an 8x8 JPEG.
+func testJPEG(t *testing.T) []byte {
+	t.Helper()
+	src := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for y := range 8 {
+		for x := range 8 {
+			src.Set(x, y, color.RGBA{R: uint8(x * 32), G: uint8(y * 32), B: 64, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, src, nil); err != nil {
+		t.Fatalf("jpeg encode: %v", err)
+	}
+	return buf.Bytes()
+}
 
 // TestWriteImageAcceptsJPEG verifies Write(FmtImage, ...) accepts a non-PNG
 // image (JPEG here) when its decoder is registered, normalizes it to PNG, and
@@ -26,28 +41,9 @@ import (
 func TestWriteImageAcceptsJPEG(t *testing.T) {
 	skipWithoutClipboard(t)
 
-	src := image.NewRGBA(image.Rect(0, 0, 8, 8))
-	for y := 0; y < 8; y++ {
-		for x := 0; x < 8; x++ {
-			src.Set(x, y, color.RGBA{R: uint8(x * 32), G: uint8(y * 32), B: 64, A: 255})
-		}
-	}
-	var jbuf bytes.Buffer
-	if err := jpeg.Encode(&jbuf, src, nil); err != nil {
-		t.Fatalf("jpeg encode: %v", err)
-	}
+	clipx.Write(context.TODO(), clipx.FmtImage, testJPEG(t))
 
-	clipx.Write(context.TODO(), clipx.FmtImage, jbuf.Bytes())
-
-	// Poll Read: on some backends (Wayland data-control) a freshly set
-	// selection takes a moment to be visible to a new reader connection.
-	var got []byte
-	for i := 0; i < 50; i++ {
-		if got, _ = clipx.Read(context.TODO(), clipx.FmtImage); got != nil {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	got, _ := clipx.Read(context.TODO(), clipx.FmtImage)
 	if got == nil {
 		t.Fatal("Read(FmtImage) returned nil after writing a JPEG")
 	}

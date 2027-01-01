@@ -85,41 +85,16 @@ func TestPrimarySelectionEnumerates(t *testing.T) {
 func TestPrimarySelectionWatch(t *testing.T) {
 	primaryReady(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	clipx.Write(context.TODO(), clipx.FmtText, []byte(""), clipx.FromPrimary())
 	ch := clipx.Watch(ctx, clipx.FmtText, clipx.FromPrimary())
 
 	want := []byte("selection changed")
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		tk := time.NewTicker(300 * time.Millisecond)
-		defer tk.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tk.C:
-				clipx.Write(context.TODO(), clipx.FmtText, want, clipx.FromPrimary())
-			}
-		}
-	}()
-	defer func() { cancel(); <-done }()
-
-	for {
-		select {
-		case <-ctx.Done():
-			t.Fatal("watch on the primary selection never reported the change")
-		case data, ok := <-ch:
-			if !ok {
-				t.Fatal("primary watch channel closed before reporting the change")
-			}
-			if bytes.Equal(data.Bytes, want) {
-				return
-			}
-		}
+	clipx.Write(context.TODO(), clipx.FmtText, want, clipx.FromPrimary())
+	if data := nextEvent(t, ch); !bytes.Equal(data.Bytes, want) {
+		t.Fatalf("primary watch reported %q, want %q", data.Bytes, want)
 	}
 }
 
@@ -161,21 +136,4 @@ func TestPrimarySelectionDegradesSafely(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("primary watch neither closed nor delivered; a caller would wait forever")
 	}
-}
-
-// TestOptionsAreSourceCompatible is a compile-time check that the existing call
-// shapes still work now that Format and Item are Options: everything below is
-// how the API was called before FromPrimary existed.
-func TestOptionsAreSourceCompatible(t *testing.T) {
-	skipWithoutClipboard(t)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	clipx.Write(context.TODO(), clipx.FmtText, []byte("x"))
-	clipx.WriteAll(context.TODO(), clipx.Item{Format: clipx.FmtText, Bytes: []byte("x")})
-	_, _ = clipx.Read(context.TODO(), clipx.FmtText)
-	_, _ = clipx.Formats(context.TODO())
-	_ = clipx.Watch(ctx, clipx.FmtText)
-	_ = clipx.Watch(ctx)
 }

@@ -63,7 +63,6 @@ func TestWatchReportsSensitive(t *testing.T) {
 	defer cancel()
 
 	ch := clipx.Watch(ctx, clipx.FmtText)
-	time.Sleep(time.Second) // let the watcher take its baseline
 
 	next := func(want string) clipx.Data {
 		t.Helper()

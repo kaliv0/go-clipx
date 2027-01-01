@@ -11,7 +11,6 @@ import (
 	"context"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/kaliv0/go-clipx"
 )
@@ -66,22 +65,14 @@ func TestCustomFormatRoundTrip(t *testing.T) {
 }
 
 // customExact registers mime, writes want, and asserts the bytes read back are
-// identical. It polls Read briefly because on some backends (notably Wayland
-// data-control) a freshly set selection takes a moment to become visible to a
-// new reader connection, so an immediate Read can miss it.
+// identical.
 func customExact(t *testing.T, mime string, want []byte) {
 	t.Helper()
 
 	f := clipx.Register(mime)
 	clipx.Write(context.TODO(), f, want)
 
-	var got []byte
-	for i := 0; i < 50; i++ {
-		if got, _ = clipx.Read(context.TODO(), f); got != nil {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	got, _ := clipx.Read(context.TODO(), f)
 	if !bytes.Equal(got, want) {
 		t.Fatalf("custom %q round-trip mismatch: want %d bytes, got %d bytes", mime, len(want), len(got))
 	}

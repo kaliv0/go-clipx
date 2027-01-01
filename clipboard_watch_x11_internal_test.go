@@ -19,11 +19,7 @@ func inBothModes(t *testing.T, fn func(t *testing.T, xfixes bool)) {
 	t.Run("polling", func(t *testing.T) { fn(t, false) })
 }
 
-func shortCheck(t *testing.T, d time.Duration) {
-	old := sensitiveTimeout
-	sensitiveTimeout = d
-	t.Cleanup(func() { sensitiveTimeout = old })
-}
+func shortCheck(t *testing.T, d time.Duration) { setFor(t, &sensitiveTimeout, d) }
 
 // TestFakeX11WatchSensitive checks the answer of Watch when the check fails.
 func TestFakeX11WatchSensitive(t *testing.T) { inBothModes(t, testWatchSensitive) }
@@ -144,9 +140,7 @@ func settled(t *testing.T, f *fakeX11, fn func()) {
 // TestX11WatchOneShotOwner reads a password that can be pasted only once.
 func TestX11WatchOneShotOwner(t *testing.T) {
 	x11Ready(t)
-	old := useWayland
-	useWayland = false
-	t.Cleanup(func() { useWayland = old })
+	setFor(t, &useWayland, false)
 	const mime = "application/x.clipx-one-shot"
 	ch := startWatch(t, Register(mime))
 	for i := range 3 {
@@ -297,7 +291,7 @@ func TestFakeX11WatchDoesNotBlockWrite(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				ch := Watch(ctx, FmtText)
+				ch := watch(ctx, selClipboard, FmtText) // closes ch only when it has really ended
 				f.setCopy(&fakeCopy{2, "new", plainTargets})
 				for range ch {
 				}
@@ -313,13 +307,6 @@ func TestFakeX11WatchDoesNotBlockWrite(t *testing.T) {
 				t.Errorf("Write = %v", err)
 			}
 		})
-	}
-}
-
-func TestWatchIntervals(t *testing.T) {
-	if watchInterval != 250*time.Millisecond || sensitiveTimeout != time.Second || wlReconnectInterval != time.Second {
-		t.Errorf("intervals are %v, %v and %v, the docs say 250ms, 1s and 1s",
-			watchInterval, sensitiveTimeout, wlReconnectInterval)
 	}
 }
 

@@ -9,9 +9,7 @@ package clipx_test
 import (
 	"bytes"
 	"context"
-	"image"
-	"image/color"
-	"image/jpeg" // also registers the JPEG decoder WriteAll normalizes through
+	"slices"
 	"testing"
 
 	"github.com/kaliv0/go-clipx"
@@ -47,17 +45,8 @@ func TestWriteAll(t *testing.T) {
 	// different code path on every backend — the TARGETS reply on X11,
 	// the pasteboard's type list on macOS — and it is what a consumer uses to
 	// discover there is a richer option.
-	var sawHTML, sawText bool
 	formats, _ := clipx.Formats(context.TODO())
-	for _, f := range formats {
-		switch f {
-		case html:
-			sawHTML = true
-		case clipx.FmtText:
-			sawText = true
-		}
-	}
-	if !sawHTML || !sawText {
+	if !slices.Contains(formats, html) || !slices.Contains(formats, clipx.FmtText) {
 		t.Fatalf(`Formats() = %v, want it to advertise both the "text/html" token %v and FmtText`,
 			formats, html)
 	}
@@ -104,20 +93,9 @@ func TestWriteAllOrderIsPreference(t *testing.T) {
 func TestWriteAllNormalizesImages(t *testing.T) {
 	skipWithoutClipboard(t)
 
-	src := image.NewRGBA(image.Rect(0, 0, 8, 8))
-	for y := range 8 {
-		for x := range 8 {
-			src.Set(x, y, color.RGBA{R: uint8(x * 32), G: uint8(y * 32), B: 64, A: 255})
-		}
-	}
-	var jbuf bytes.Buffer
-	if err := jpeg.Encode(&jbuf, src, nil); err != nil {
-		t.Fatalf("jpeg encode: %v", err)
-	}
-
 	plain := []byte("a picture")
 	clipx.WriteAll(context.TODO(),
-		clipx.Item{Format: clipx.FmtImage, Bytes: jbuf.Bytes()},
+		clipx.Item{Format: clipx.FmtImage, Bytes: testJPEG(t)},
 		clipx.Item{Format: clipx.FmtText, Bytes: plain},
 	)
 

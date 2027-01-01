@@ -69,36 +69,17 @@ func TestClipboard(t *testing.T) {
 			t.Fatalf("read image is not png encoded: %v", err)
 		}
 
-		w := img2.Bounds().Dx()
-		h := img2.Bounds().Dy()
-
-		incorrect := 0
-		for i := 0; i < w; i++ {
-			for j := 0; j < h; j++ {
-				wr, wg, wb, wa := img1.At(i, j).RGBA()
-				gr, gg, gb, ga := img2.At(i, j).RGBA()
-				want := color.RGBA{
-					R: uint8(wr),
-					G: uint8(wg),
-					B: uint8(wb),
-					A: uint8(wa),
-				}
-				got := color.RGBA{
-					R: uint8(gr),
-					G: uint8(gg),
-					B: uint8(gb),
-					A: uint8(ga),
-				}
-
-				if !reflect.DeepEqual(want, got) {
-					t.Logf("read data from clipbaord is inconsistent with previous written data, pix: (%d,%d), got: %+v, want: %+v", i, j, got, want)
-					incorrect++
+		if img1.Bounds() != img2.Bounds() {
+			t.Fatalf("read image has bounds %v, want %v", img2.Bounds(), img1.Bounds())
+		}
+		r := img2.Bounds()
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			for x := r.Min.X; x < r.Max.X; x++ {
+				want, got := color.RGBAModel.Convert(img1.At(x, y)), color.RGBAModel.Convert(img2.At(x, y))
+				if got != want {
+					t.Fatalf("pixel (%d,%d) = %+v, want %+v", x, y, got, want)
 				}
 			}
-		}
-
-		if incorrect > 0 {
-			t.Fatalf("read data from clipboard contains too much inconsistent pixels to the previous written data, number of incorrect pixels: %v", incorrect)
 		}
 	})
 
@@ -214,66 +195,42 @@ func TestClipboardWriteEmpty(t *testing.T) {
 	}
 }
 
+// nextEvent waits for the next event of a watch.
+func nextEvent(t *testing.T, ch <-chan clipx.Data) clipx.Data {
+	t.Helper()
+	select {
+	case d, ok := <-ch:
+		if !ok {
+			t.Fatal("watch channel closed before reporting the change")
+		}
+		return d
+	case <-time.After(5 * time.Second):
+		t.Fatal("watch never reported the change")
+		return clipx.Data{}
+	}
+}
+
 func TestClipboardWatch(t *testing.T) {
 	skipWithoutClipboard(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*2)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	// clear clipboard
 	clipx.Write(context.TODO(), clipx.FmtText, []byte(""))
-	lastRead, _ := clipx.Read(context.TODO(), clipx.FmtText)
-
 	changed := clipx.Watch(ctx, clipx.FmtText)
 
 	want := []byte("golang.design/x/clipboard")
-	// The writer must be finished before this test returns. Cancelling the
-	// context only asks it to stop: it may already be inside Write, and that
-	// write would then land on the clipboard during whichever test runs next,
-	// which reads as a spurious clipboard change there.
-	written := make(chan struct{})
-	go func(ctx context.Context) {
-		defer close(written)
-		t := time.NewTicker(time.Millisecond * 500)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				clipx.Write(context.TODO(), clipx.FmtText, want)
-			}
-		}
-	}(ctx)
-	defer func() {
-		cancel()
-		<-written
-	}()
-loop:
-	for {
-		select {
-		case <-ctx.Done():
-			if string(lastRead) == "" {
-				t.Fatalf("clipboard watch never receives a notification")
-			}
-			t.Log(string(lastRead))
-			break loop
-		case data, ok := <-changed:
-			if !ok {
-				if string(lastRead) == "" {
-					t.Fatalf("clipboard watch never receives a notification")
-				}
-				break loop
-			}
-			if !bytes.Equal(data.Bytes, want) {
-				t.Fatalf("received data from watch mismatch, want: %v, got %v", string(want), string(data.Bytes))
-			}
-			if data.Format != clipx.FmtText {
-				t.Fatalf("received data from watch has wrong format, want: %v, got %v", clipx.FmtText, data.Format)
-			}
-			lastRead = data.Bytes
-		}
+	clipx.Write(context.TODO(), clipx.FmtText, want)
+	data := nextEvent(t, changed)
+	if !bytes.Equal(data.Bytes, want) {
+		t.Fatalf("received data from watch mismatch, want: %v, got %v", string(want), string(data.Bytes))
 	}
+	if data.Format != clipx.FmtText {
+		t.Fatalf("received data from watch has wrong format, want: %v, got %v", clipx.FmtText, data.Format)
+	}
+
+	cancel()
 	// After the context is cancelled, watch must close the channel (per the
 	// Watch doc). A buffered value may still be pending, so drain until the
 	// channel is observed closed rather than asserting on a single receive.
@@ -309,75 +266,29 @@ func TestClipboardWatchMultiFormat(t *testing.T) {
 	wantText := []byte("golang.design/x/clipboard#89-watch-multiformat")
 	clipx.Write(context.TODO(), clipx.FmtText, []byte(""))
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*20)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	// Watch all supported formats through a single call.
 	changed := clipx.Watch(ctx)
 
-	// The clipboard holds only the most recently written format and the
-	// platform watchers poll every 250 ms, so alternate the two formats
-	// on a tick slower than that poll interval. Writing both back-to-back
-	// would let the second clobber the first before any watcher observes it.
-	// As in TestClipboardWatch, wait for the writer to actually be done rather
-	// than merely asked to stop, so a last write cannot leak into the next test.
-	written := make(chan struct{})
-	go func(ctx context.Context) {
-		defer close(written)
-		tk := time.NewTicker(time.Millisecond * 1300)
-		defer tk.Stop()
-		writeImage := false
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tk.C:
-				if writeImage {
-					clipx.Write(context.TODO(), clipx.FmtImage, img)
-				} else {
-					clipx.Write(context.TODO(), clipx.FmtText, wantText)
-				}
-				writeImage = !writeImage
-			}
-		}
-	}(ctx)
-	defer func() {
-		cancel()
-		<-written
-	}()
+	// The clipboard holds only the most recently written format, so wait for
+	// each event before the next write.
+	clipx.Write(context.TODO(), clipx.FmtText, wantText)
+	if data := nextEvent(t, changed); data.Format != clipx.FmtText || !bytes.Equal(data.Bytes, wantText) {
+		t.Fatalf("text event = (%v, %q), want (%v, %q)", data.Format, data.Bytes, clipx.FmtText, wantText)
+	}
 
-	var sawText, sawImage bool
-	for !sawText || !sawImage {
-		select {
-		case <-ctx.Done():
-			t.Fatalf("did not observe both formats from a single Watch: text=%v image=%v", sawText, sawImage)
-		case data, ok := <-changed:
-			if !ok {
-				t.Fatalf("watch channel closed before observing both formats: text=%v image=%v", sawText, sawImage)
-			}
-			switch data.Format {
-			case clipx.FmtText:
-				if !bytes.Equal(data.Bytes, wantText) {
-					t.Fatalf("text event payload mismatch, want %q got %q", wantText, data.Bytes)
-				}
-				sawText = true
-			case clipx.FmtImage:
-				// Image bytes round-trip through platform conversions
-				// (TIFF), so assert the payload is a decodable PNG
-				// rather than byte-identical to the source.
-				if _, err := png.Decode(bytes.NewReader(data.Bytes)); err != nil {
-					t.Fatalf("image event payload is not a valid PNG: %v", err)
-				}
-				sawImage = true
-			case clipx.FmtFiles:
-				// Watch with no format argument observes every built-in, and
-				// FmtFiles joined that set with #152. This test writes no file
-				// list, but a leftover one from another test is not a failure
-				// of the thing under test here.
-			default:
-				t.Fatalf("watch reported an unexpected format: %v", data.Format)
-			}
-		}
+	clipx.Write(context.TODO(), clipx.FmtImage, img)
+	data := nextEvent(t, changed)
+	if data.Format != clipx.FmtImage {
+		t.Fatalf("image event has format %v, want %v", data.Format, clipx.FmtImage)
+	}
+	// Image bytes round-trip through platform conversions
+	// (TIFF), so assert the payload is a decodable PNG
+	// rather than byte-identical to the source.
+	if _, err := png.Decode(bytes.NewReader(data.Bytes)); err != nil {
+		t.Fatalf("image event payload is not a valid PNG: %v", err)
 	}
 }
 

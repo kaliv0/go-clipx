@@ -12,7 +12,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"testing"
 	"time"
@@ -27,12 +26,7 @@ import (
 // Runs under headless sway; skips off-Wayland, without wl-clipboard, or when the
 // compositor's data-control manager predates the primary selection.
 func TestWaylandPrimarySelection(t *testing.T) {
-	if os.Getenv("WAYLAND_DISPLAY") == "" {
-		t.Skip("not a Wayland session (WAYLAND_DISPLAY unset)")
-	}
-	if _, err := exec.LookPath("wl-paste"); err != nil {
-		t.Skip("wl-paste not found")
-	}
+	wlReady(t, "wl-paste")
 
 	onClipboard := []byte("copied with ctrl-c")
 	onPrimary := []byte("selected with the mouse")
