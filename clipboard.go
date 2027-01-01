@@ -546,7 +546,8 @@ func Watch(ctx context.Context, opts ...Option) <-chan Data {
 				select {
 				case out <- d:
 				case <-ctx.Done():
-					return
+					for range in { // ends when the watcher has stopped
+					}
 				}
 			}
 		}()

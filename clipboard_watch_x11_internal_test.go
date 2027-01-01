@@ -291,7 +291,7 @@ func TestFakeX11WatchDoesNotBlockWrite(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				ch := watch(ctx, selClipboard, FmtText) // closes ch only when it has really ended
+				ch := Watch(ctx, FmtText)
 				f.setCopy(&fakeCopy{2, "new", plainTargets})
 				for range ch {
 				}
@@ -473,6 +473,55 @@ func TestFakeX11WatchWithoutEvents(t *testing.T) {
 			}
 		})
 	}
+}
+
+// heldCtx holds whoever asks for its error after the cancel, until release is closed.
+type heldCtx struct {
+	context.Context
+	release chan struct{}
+}
+
+func (c heldCtx) Err() error {
+	err := c.Context.Err()
+	if err != nil {
+		<-c.release
+	}
+	return err
+}
+
+// A cancel during a delivery must not close the channel before Watch has stopped.
+func TestFakeX11WatchCancelDelivery(t *testing.T) {
+	hanging := make(chan struct{}, 1)
+	f := &fakeX11{xfixes: true}
+	f.fault = func(request string) string {
+		if request == "TARGETS" && f.copy.Load().text == "second" {
+			hanging <- struct{}{}
+			return "hang"
+		}
+		return ""
+	}
+	f.start(t)
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx := heldCtx{parent, make(chan struct{})}
+	ch := Watch(ctx, FmtText)
+	settled(t, f, func() { f.setCopy(&fakeCopy{2, "first", plainTargets}) }) // nobody receives it
+	f.setCopy(&fakeCopy{2, "second", plainTargets})
+	within(t, 3*time.Second, "hang", func() { <-hanging }) // the watcher is busy
+	cancel()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		for range ch {
+		}
+	}()
+	select {
+	case <-ended:
+		t.Error("the channel closed while the watcher was still running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(ctx.release)
+	within(t, 3*time.Second, "canceled Watch", func() { <-ended })
 }
 
 // TestFakeX11WatchCancel checks that a cancel ends Watch at once and leaves no connection.
